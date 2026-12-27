@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="bn">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Face Blur Guard - test page</title>
+    <style>
+      body { max-width: 1100px; margin: 0 auto; padding: 20px; font: 16px/1.5 "Nirmala UI", system-ui, sans-serif; }
+      main { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
+      figure { margin: 0; padding: 10px; border: 1px solid #ccc; border-radius: 8px; }
+      figure img { display: block; max-width: 100%; max-height: 380px; }
+      figcaption { margin-top: 8px; font-size: 14px; }
+      .spacer { height: 1800px; display: grid; place-items: center; color: #777; }
+    </style>
+  </head>
+  <body>
+    <h1>Face Blur Guard - test page</h1>
+    <p>প্রতিটি ছবির নিচে লেখা আছে কী হওয়া উচিত। AI কখনো ১০০% নির্ভুল নয়, তাই মাঝে মাঝে ভুল হতে পারে।</p>
+    <!-- Photos: unsplash.com (free Unsplash License). They need an internet connection. -->
+    <main>
+      <figure>
+        <img id="woman" alt="" src="https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=800&q=80&fm=jpg">
+        <figcaption><b>১. একজন নারী:</b> শুধু মুখ blur হবে</figcaption>
+      </figure>
+      <figure>
+        <img id="man" alt="" src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=800&q=80&fm=jpg">
+        <figcaption><b>২. একজন পুরুষ:</b> blur হবে না</figcaption>
+      </figure>
+      <figure>
+        <img id="group" alt="" src="https://images.unsplash.com/photo-1517486808906-6ca8b3f04846?w=1200&q=80&fm=jpg">
+        <figcaption><b>৩. নারী-পুরুষ মিলিয়ে group:</b> শুধু তিন নারীর মুখ blur হবে</figcaption>
+      </figure>
+      <figure>
+        <img id="family" alt="" src="https://images.unsplash.com/photo-1609220136736-443140cffec6?w=1200&q=80&fm=jpg">
+        <figcaption><b>৪. বাবা ও ছোট শিশু:</b> কারও মুখ blur হবে না</figcaption>
+      </figure>
+      <figure>
+        <img id="child" alt="" src="https://images.unsplash.com/photo-1503454537195-1dcabb73ffb9?w=800&q=80&fm=jpg">
+        <figcaption><b>৫. ছোট মেয়ে (১০ বছরের কম):</b> blur হবে না</figcaption>
+      </figure>
+      <figure>
+        <img id="small" alt="" width="48" height="48" src="https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=48&h=48&fit=crop&fm=jpg">
+        <figcaption><b>৬. খুব ছোট ছবি (৪৮px):</b> icon ধরে বাদ দেওয়া হবে, blur হবে না</figcaption>
+      </figure>
+      <figure>
+        <picture id="picture">
+          <source media="(min-width: 700px)" srcset="https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=900&q=80&fm=jpg 1x, https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=1400&q=80&fm=jpg 2x">
+          <img alt="" src="https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=500&q=80&fm=jpg">
+        </picture>
+        <figcaption><b>৭. &lt;picture&gt; ও srcset:</b> মুখ blur হবে</figcaption>
+      </figure>
+      <figure>
+        <div id="dynamic">৩ সেকেন্ড অপেক্ষা করুন…</div>
+        <figcaption><b>৮. ৩ সেকেন্ড পরে যোগ হওয়া ছবি:</b> মুখ blur হবে</figcaption>
+      </figure>
+      <figure>
+        <img id="broken" alt="ভাঙা ছবি" src="missing-image.jpg">
+        <figcaption><b>৯. ভাঙা link:</b> লুকানো থাকবে না, "ভাঙা ছবি" লেখা দেখাবে</figcaption>
+      </figure>
+      <figure>
+        <input type="file" id="own" accept="image/*" multiple>
+        <div id="ownPhotos"></div>
+        <figcaption><b>১০. নিজের ছবি দিয়ে test:</b> ছবি বেছে নিন, এটি computer থেকে কোথাও যায় না</figcaption>
+      </figure>
+    </main>
+
+    <div class="spacer">নিচে scroll করুন ↓</div>
+    <figure>
+      <img id="lazy" alt="" loading="lazy" width="600" height="900" src="https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=600&q=80&fm=jpg">
+      <figcaption><b>১১. Lazy-loaded ছবি:</b> মুখ blur হবে</figcaption>
+    </figure>
+
+    <script>
+      setTimeout(() => {
+        const img = new Image();
+        img.src = 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=700&q=80&fm=jpg';
+        document.getElementById('dynamic').replaceChildren(img);
+      }, 3000);
+
+      document.getElementById('own').addEventListener('change', (event) => {
+        for (const file of event.target.files) {
+          const img = new Image();
+          img.src = URL.createObjectURL(file);
+          document.getElementById('ownPhotos').append(img);
+        }
+      });
+    </script>
+  </body>
+</html>
