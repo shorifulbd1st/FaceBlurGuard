@@ -8,7 +8,10 @@
       body { max-width: 1100px; margin: 0 auto; padding: 20px; font: 16px/1.5 "Nirmala UI", system-ui, sans-serif; }
       main { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
       figure { margin: 0; padding: 10px; border: 1px solid #ccc; border-radius: 8px; }
-      figure img { display: block; max-width: 100%; max-height: 380px; }
+      figure img { display: block; max-width: 100%; max-height: 380px; object-fit: contain; }
+      #status { padding: 10px 14px; border-radius: 8px; background: #eee; font-weight: 600; }
+      #status.on { background: #d5f5e3; color: #14532d; }
+      #status.off { background: #fde2e0; color: #7f1d1d; }
       figcaption { margin-top: 8px; font-size: 14px; }
       .spacer { height: 1800px; display: grid; place-items: center; color: #777; }
     </style>
@@ -16,6 +19,7 @@
   <body>
     <h1>Face Blur Guard - test page</h1>
     <p>প্রতিটি ছবির নিচে লেখা আছে কী হওয়া উচিত। AI কখনো ১০০% নির্ভুল নয়, তাই মাঝে মাঝে ভুল হতে পারে।</p>
+    <p id="status" role="status">Extension খোঁজা হচ্ছে…</p>
     <!-- Photos: unsplash.com (free Unsplash License). They need an internet connection. -->
     <main>
       <figure>
@@ -71,6 +75,19 @@
     </figure>
 
     <script>
+      // The extension marks every image it has checked with data-fb-done.
+      const status = document.getElementById('status');
+      const started = Date.now();
+      const timer = setInterval(() => {
+        const on = document.querySelector('img[data-fb-done]') && !document.documentElement.hasAttribute('data-fb-off');
+        if (!on && Date.now() - started < 4000) return;
+        status.className = on ? 'on' : 'off';
+        status.textContent = on
+          ? '✔ Extension এই page-এ চালু আছে'
+          : '✘ Extension এই page-এ চালু নেই। chrome://extensions-এ load করা ও চালু আছে কি না দেখুন, তারপর এই page reload (F5) করুন।';
+        if (on) clearInterval(timer);
+      }, 300);
+
       setTimeout(() => {
         const img = new Image();
         img.src = 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=700&q=80&fm=jpg';
