@@ -10,7 +10,7 @@ A Chrome extension that finds faces in the images and videos on web pages and bl
 - Only an ellipse around the face is blurred, not the whole image.
 - **Normal mode** blurs a face aged 10 or more unless the AI is fairly sure it is male.
 - **Strict mode** blurs it unless the AI is almost certain it is male. An image that cannot be checked is blurred completely.
-- **Videos** are checked about 10 times per second while they play, and blurred ellipses follow the faces. This can be switched off in the popup.
+- **Videos** are checked several times per second while they play, and blurred ellipses follow the faces. This can be switched off in the popup.
 
 ### Accuracy
 
@@ -18,10 +18,10 @@ Measured on 199 labelled faces (age 10 or older) from the FairFace validation se
 
 | | Women missed | Men blurred by mistake |
 | --- | --- | --- |
-| Normal, large faces | 5.0% | 3.4% |
-| Normal, faces shrunk to 28 px | 10.0% | 2.5% |
-| Strict, large faces | 2.5% | 11.8% |
-| Strict, faces shrunk to 28 px | 2.5% | 15.1% |
+| Normal, large faces | 5.0% | 2.5% |
+| Normal, faces shrunk to 28 px | 10.0% | 5.0% |
+| Strict, large faces | 1.3% | 14.3% |
+| Strict, faces shrunk to 28 px | 2.5% | 14.3% |
 
 This covers only telling women and men apart in faces that were found. Faces that are not found at all are not counted.
 
@@ -56,7 +56,7 @@ Chrome 123 or newer is required.
 - Images under 60 px are skipped, and so are faces under 12 px.
 - In an animated GIF or WebP only the first frame is checked. If it is blurred, the animation stops.
 - In normal mode, an image that cannot be checked, or that takes more than about 15 seconds, is shown. Strict mode blurs it instead.
-- The AI needs 10 to 15 seconds after Chrome starts. Until then, images stay hidden.
+- The AI needs about 5 seconds after Chrome starts, or up to 15 seconds on computers without WebGPU. Until then, images stay hidden.
 - On a page with many large photos, the images appear one after another and not all at once.
 
 ## Development
@@ -105,6 +105,6 @@ Address bar-এর পাশের puzzle icon থেকে **Face Blur Guard** 
 
 - AI কখনো ১০০% নির্ভুল নয়। বয়স ও লিঙ্গ শুধু চেহারা দেখে করা অনুমান।
 - Video-তে নতুন মুখ blur হওয়ার আগে এক মুহূর্ত দেখা যেতে পারে।
-- Chrome চালু করার পর AI তৈরি হতে ১০-১৫ সেকেন্ড লাগে, ততক্ষণ ছবি লুকানো থাকে।
+- Chrome চালু করার পর AI তৈরি হতে প্রায় ৫ সেকেন্ড (পুরোনো computer-এ ১৫ সেকেন্ড পর্যন্ত) লাগে, ততক্ষণ ছবি লুকানো থাকে।
 - CSS background image এবং খুব ছোট ছবি (৬০px-এর কম) পরীক্ষা করা হয় না।
 - Normal mode-এ কোনো ছবি পরীক্ষা করা না গেলে সেটি blur ছাড়াই দেখা যাবে। এটি না চাইলে Strict mode চালু রাখুন।

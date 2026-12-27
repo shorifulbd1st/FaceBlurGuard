@@ -14,16 +14,15 @@ const MALE_SKIP_SCORE_STRICT = 0.95;
 // Females under 10 are not blurred: chance (0..1) that the face is under 10.
 const CHILD_SKIP_SCORE = 0.5;
 
-const DETECT_MAX_SIZE = 640; // image is shrunk to this before detection
+const DETECT_SIZE = 256; // the face detection model wants 256x256 pixels
 const OUTPUT_MAX_SIZE = 1600; // blurred copy is never larger than this
 const MIN_FACE_PX = 12; // smaller faces are ignored (original image pixels)
-const MAX_FACES = 20;
 const FACE_BATCH = 4; // age and gender are estimated for this many faces at once
 // Below this score "faces" are mostly trees, clouds or the back of a head.
 const MIN_DETECT_SCORE = 0.5;
 
 // Second look for small faces (group photos): the AI sees the image at only
-// 256x256, so larger images are also checked in overlapping square tiles.
+// 256x256 pixels, so larger images are also checked in overlapping square tiles.
 const TILE_MIN_IMAGE = 500; // only for images at least this large (longest side)
 const TILE_FRACTION = 0.55; // tile side as a fraction of the longest side
 const TILE_SKIP_FACE = 0.22; // not needed if a face this large was already found
@@ -31,8 +30,6 @@ const SAME_FACE_OVERLAP = 0.3;
 
 // Size of the square cut out for the age and gender model, relative to the face.
 const FACE_CROP = 1.35;
-// Human returns a face box that is already enlarged by this factor.
-const DETECTOR_BOX_SCALE = 1.4;
 // Ellipse size relative to the tight face (eyebrows-to-chin) size.
 const ELLIPSE_WIDTH = 1.35;
 const ELLIPSE_HEIGHT = 1.5;
@@ -65,12 +62,6 @@ const humanConfig = {
     enabled: true,
     detector: {
       modelPath: 'blazeface.json',
-      rotation: false,
-      maxDetected: MAX_FACES,
-      minConfidence: MIN_DETECT_SCORE,
-      scale: DETECTOR_BOX_SCALE,
-      skipFrames: 0,
-      skipTime: 0,
     },
     mesh: { enabled: false },
     attention: { enabled: false },
@@ -94,7 +85,8 @@ function getHuman() {
 }
 
 async function createHuman() {
-  for (const backend of ['humangl', 'webgl', 'cpu']) {
+  // Fastest first. WebGPU is about twice as fast, but not available everywhere.
+  for (const backend of ['webgpu', 'humangl', 'webgl', 'cpu']) {
     try {
       const human = new Human({ ...humanConfig, backend });
       human.env.initial = true; // makes the library reload models for this backend
@@ -104,9 +96,10 @@ async function createHuman() {
       if (!loaded.includes('blazeface')) throw new Error(`models missing, loaded: ${loaded}`);
       runFairFace = await withTimeout(loadFairFace(human.tf, humanConfig.modelBasePath), 60000, 'model load');
       // Test run. Also prepares the GPU, which makes the first real image faster.
-      const [blank] = newCanvas(DETECT_MAX_SIZE, DETECT_MAX_SIZE);
-      await withTimeout(human.detect(blank), 60000, 'test run');
-      const face = { cx: 320, cy: 320, size: 200 };
+      const [blank] = newCanvas(DETECT_SIZE, DETECT_SIZE);
+      const face = { cx: 128, cy: 128, size: 100 };
+      const whole = { x: 0, y: 0, size: DETECT_SIZE };
+      await withTimeout(detectRegions(human, blank, [whole]), 60000, 'test run');
       await withTimeout(describeFaces(human, blank, [face]), 60000, 'test run');
       await withTimeout(describeFaces(human, blank, [face, face]), 60000, 'test run');
       console.info('[FaceBlurGuard] AI ready, backend:', backend);
@@ -118,8 +111,8 @@ async function createHuman() {
   throw new Error('no working AI backend');
 }
 
-// human.detect() never settles if something throws inside it, so every call
-// needs a time limit. Otherwise one bad image would block the queue forever.
+// GPU calls can hang without an error, so every call needs a time limit.
+// Otherwise one bad image would block the queue forever.
 function withTimeout(promise, ms, what) {
   let timer;
   const limit = new Promise((_, reject) => {
@@ -134,30 +127,94 @@ function newCanvas(width, height) {
   return [canvas, canvas.getContext('2d')];
 }
 
-// Finds faces in one square region of the bitmap. Results are in bitmap pixels.
-// The region is drawn on a SQUARE canvas because the model wants a square input
-// and squeezing the image would distort the faces.
-async function detectRegion(human, bitmap, region) {
-  const side = DETECT_MAX_SIZE; // always the same, so the GPU programs are reused
-  const scale = side / region.size;
-  const [canvas, ctx] = newCanvas(side, side);
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, side, side);
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, -region.x * scale, -region.y * scale, bitmap.width * scale, bitmap.height * scale);
+// The detection model looks for faces around fixed points ("anchors"): a 16x16
+// grid with 2 anchors per point, then an 8x8 grid with 6 anchors per point.
+const ANCHORS = [[16, 2], [8, 6]].flatMap(([grid, count]) =>
+  Array.from({ length: grid * grid * count }, (_, i) => {
+    const cell = Math.floor(i / count);
+    return [((cell % grid) + 0.5) / grid, (Math.floor(cell / grid) + 0.5) / grid];
+  }),
+);
 
-  const result = await withTimeout(human.detect(canvas), DETECT_TIMEOUT_MS, 'detection');
-  if (result.error) throw new Error(result.error);
-  return result.face.map((face) => {
-    // boxRaw is 0..1 of the canvas and, unlike box, not cut at the borders.
-    const [x, y, w, h] = face.boxRaw;
-    return {
-      cx: region.x + (x + w / 2) * region.size,
-      cy: region.y + (y + h / 2) * region.size,
-      size: (Math.max(w, h) * region.size) / DETECTOR_BOX_SCALE,
-      score: face.score,
-    };
+// Finds faces in square regions of the bitmap. Results are in bitmap pixels.
+// Regions are square because squeezing the image would distort the faces; parts
+// outside the bitmap are grey. This replaces human.detect(), which can only do
+// one region at a time and places boxes wrongly on images that are not square.
+async function detectRegions(human, bitmap, regions) {
+  const { tf } = human;
+  const model = human.models.models.blazeface;
+  const side = DETECT_SIZE;
+  const [canvas, ctx] = newCanvas(side, side * regions.length); // below each other
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingQuality = 'high';
+  regions.forEach((region, i) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, i * side, side, side);
+    ctx.clip();
+    ctx.translate(0, i * side);
+    ctx.scale(side / region.size, side / region.size);
+    ctx.drawImage(bitmap, -region.x, -region.y);
+    ctx.restore();
   });
+
+  const output = tf.tidy(() => {
+    const pixels = tf.sub(tf.div(tf.cast(tf.browser.fromPixels(canvas), 'float32'), 127.5), 1);
+    // One read from the GPU for all regions together: that is the slow part.
+    return tf.concat(
+      regions.map((_, i) => {
+        const parts = model.execute(tf.expandDims(tf.slice(pixels, [i * side, 0, 0], [side, side, 3]), 0));
+        const [scores8, scores16, boxes8, boxes16] = parts.sort((a, b) => a.size - b.size);
+        const grid16 = tf.concat([scores16, boxes16], 2);
+        const grid8 = tf.concat([scores8, boxes8], 2);
+        return tf.concat([grid16, grid8], 1); // [1, 896, 17]
+      }),
+      0,
+    );
+  });
+  let values;
+  try {
+    values = await withTimeout(output.data(), DETECT_TIMEOUT_MS, 'detection');
+  } finally {
+    output.dispose();
+  }
+
+  const width = values.length / regions.length / ANCHORS.length; // numbers per anchor
+  const found = [];
+  regions.forEach((region, r) => {
+    ANCHORS.forEach(([x, y], a) => {
+      const at = (r * ANCHORS.length + a) * width; // score, x, y, width, height, ...
+      const score = 1 / (1 + Math.exp(-values[at]));
+      if (!(score >= MIN_DETECT_SCORE)) return;
+      found.push({
+        cx: region.x + (x + values[at + 1] / side) * region.size,
+        cy: region.y + (y + values[at + 2] / side) * region.size,
+        size: (Math.max(values[at + 3], values[at + 4]) / side) * region.size,
+        score,
+      });
+    });
+  });
+  return found;
+}
+
+// The same face is found several times: keep the most certain result of each.
+function uniqueFaces(found) {
+  const faces = [];
+  for (const face of found.sort((a, b) => b.score - a.score)) {
+    if (face.size >= MIN_FACE_PX && !faces.some((other) => overlap(face, other) > SAME_FACE_OVERLAP)) faces.push(face);
+  }
+  return faces;
+}
+
+// The whole picture as one square, and closer looks at overlapping parts of it.
+function wholeRegion({ width, height }) {
+  const size = Math.max(width, height);
+  return { x: (width - size) / 2, y: (height - size) / 2, size };
+}
+function tileRegions({ width, height }) {
+  const size = Math.max(width, height) * TILE_FRACTION;
+  return tileStarts(height, size).flatMap((y) => tileStarts(width, size).map((x) => ({ x, y, size })));
 }
 
 // Adds maleScore and childScore to all faces. Each face is cut out of the
@@ -222,26 +279,23 @@ function overlap(a, b) {
 
 async function detectFaces(bitmap) {
   const human = await getHuman();
-  const { width, height } = bitmap;
-  const size = Math.max(width, height);
-  const found = await detectRegion(human, bitmap, { x: (width - size) / 2, y: (height - size) / 2, size });
-
+  const size = Math.max(bitmap.width, bitmap.height);
+  // Every AI step takes its own turn in the queue, so that a playing video never
+  // has to wait for a whole image.
+  const found = await enqueue('image', () => detectRegions(human, bitmap, [wholeRegion(bitmap)]));
   if (size >= TILE_MIN_IMAGE && !found.some((face) => face.size > size * TILE_SKIP_FACE)) {
-    const tile = size * TILE_FRACTION;
-    for (const y of tileStarts(height, tile)) {
-      for (const x of tileStarts(width, tile)) {
-        found.push(...(await detectRegion(human, bitmap, { x, y, size: tile })));
-      }
-    }
+    found.push(...(await enqueue('image', () => detectRegions(human, bitmap, tileRegions(bitmap)))));
   }
+  const faces = uniqueFaces(found);
 
-  // The same face can be found several times: keep the most certain result.
-  // MAX_FACES per tile already limits the total.
-  const faces = [];
-  for (const face of found.sort((a, b) => b.score - a.score)) {
-    if (face.size >= MIN_FACE_PX && !faces.some((other) => overlap(face, other) > SAME_FACE_OVERLAP)) faces.push(face);
+  const described = [];
+  while (described.length < faces.length) {
+    // Smaller steps while a video is playing, again to keep its waiting short.
+    const videoPlaying = performance.now() - lastFrameTime < 1000;
+    const some = faces.slice(described.length, described.length + (videoPlaying ? 1 : FACE_BATCH));
+    described.push(...(await enqueue('image', () => withTimeout(describeFaces(human, bitmap, some), DETECT_TIMEOUT_MS, 'age and gender'))));
   }
-  return withTimeout(describeFaces(human, bitmap, faces), DETECT_TIMEOUT_MS, 'age and gender');
+  return described;
 }
 
 function shouldBlur({ maleScore, childScore }, strict) {
@@ -378,6 +432,14 @@ async function work() {
   working = false;
 }
 
+// Images are handled one after another, so only one large bitmap is in memory.
+let imageQueue = Promise.resolve();
+function oneImageAtATime(job) {
+  const result = imageQueue.then(job);
+  imageQueue = result.catch(() => {});
+  return result;
+}
+
 const cache = new Map(); // key -> { result, chars }; Map order = least recently used first
 let cacheChars = 0;
 const inFlight = new Map(); // key -> promise, so the same image is never done twice at once
@@ -410,8 +472,7 @@ async function shortKey(url) {
 async function analyze({ url, strict, strength, pageOrigin }) {
   const { blob, isPrivate } = await loadImage(url, pageOrigin);
   if (blob.type.startsWith('image/svg')) return { blur: false }; // drawings, not photos
-  // Decoding waits in the queue too, so only one large bitmap is in memory.
-  return enqueue('image', async () => {
+  return oneImageAtATime(async () => {
     const bitmap = await createImageBitmap(blob);
     try {
       const faces = (await detectFaces(bitmap)).filter((face) => shouldBlur(face, strict));
@@ -443,14 +504,23 @@ async function handleRequest(request) {
 // Finding faces is fast, but age and gender take longer. So each face in a
 // video is followed from frame to frame ("track"), and estimated only when it
 // is new and now and then after that.
-const TRACK_KEEP_MS = 500; // keep blurring this long when a face is lost
+const TRACK_KEEP_MS = 600; // keep blurring this long when a face is lost
 const RECHECK_NEW_MS = 250; // a new face is estimated a few times quickly...
 const RECHECK_KNOWN_MS = 1500; // ...and a known face only now and then
 const SCENE_CUT_DIFFERENCE = 28; // average brightness change (0..255) of a new scene
+const VIDEO_LARGE_FACE = 0.1; // fraction of the picture width
 const MAX_STREAMS = 20;
 const VIDEO_ELLIPSE = 1.2; // a little larger, because the face moves on meanwhile
 
+let lastFrameTime = -Infinity;
 const streams = new Map(); // stream id -> { tracks, thumbnail }
+
+// Squares as high as the video, next to each other: two for a normal wide video.
+function videoParts({ width, height }) {
+  const size = Math.min(width, height);
+  if (size === Math.max(width, height)) return [];
+  return tileStarts(height, size).flatMap((y) => tileStarts(width, size).map((x) => ({ x, y, size })));
+}
 
 function isNewScene(stream, bitmap) {
   const [, ctx] = newCanvas(16, 9);
@@ -466,6 +536,7 @@ function isNewScene(stream, bitmap) {
 
 async function analyzeFrame({ frame, stream: id, strict }) {
   const blob = await download(frame, 'omit');
+  lastFrameTime = performance.now();
   return enqueue('video', async () => {
     const stream = streams.get(id) ?? { tracks: [], thumbnail: null };
     streams.delete(id);
@@ -476,10 +547,12 @@ async function analyzeFrame({ frame, stream: id, strict }) {
     const bitmap = await createImageBitmap(blob);
     try {
       const { width, height } = bitmap;
-      const size = Math.max(width, height);
       if (isNewScene(stream, bitmap)) stream.tracks = [];
-      const found = (await detectRegion(human, bitmap, { x: (width - size) / 2, y: (height - size) / 2, size }))
-        .filter((face) => face.size >= MIN_FACE_PX);
+      // Without a large face, also look closer at the parts of the picture, to
+      // find small faces such as in a wide shot of a studio.
+      const largeFace = stream.tracks.some((track) => track.size > width * VIDEO_LARGE_FACE);
+      const regions = largeFace ? [wholeRegion(bitmap)] : [wholeRegion(bitmap), ...videoParts(bitmap)];
+      const found = uniqueFaces(await detectRegions(human, bitmap, regions));
 
       const now = performance.now();
       for (const face of found) {
@@ -492,9 +565,11 @@ async function analyzeFrame({ frame, stream: id, strict }) {
       const due = stream.tracks
         .filter((t) => t.seen === now && (!t.checks || now - t.checked > (t.checks < 3 ? RECHECK_NEW_MS : RECHECK_KNOWN_MS)))
         .sort((a, b) => a.checked - b.checked);
-      // All new faces at once; known faces one per frame, to keep things fast.
-      const fresh = due.filter((track) => !track.checks);
-      const todo = fresh.length ? fresh : due.slice(0, 1);
+      // New faces first, the largest ones before the others, and only a few per
+      // frame to stay fast in a crowd. A face without a score yet is blurred.
+      // Known faces are checked again one per frame.
+      const fresh = due.filter((track) => !track.checks).sort((a, b) => b.size - a.size);
+      const todo = fresh.length ? fresh.slice(0, FACE_BATCH) : due.slice(0, 1);
       (await withTimeout(describeFaces(human, bitmap, todo), DETECT_TIMEOUT_MS, 'age and gender')).forEach((result, i) => {
         const track = todo[i];
         const mix = (old, value) => (track.checks ? old * 0.6 + value * 0.4 : value);

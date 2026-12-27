@@ -129,6 +129,11 @@ const faceBlurVideo = (() => {
           await pause(RETRY_MS);
         }
       } catch (err) {
+        if (err.name !== 'SecurityError' && chrome.runtime?.id) {
+          player.again = true; // a passing problem: try again
+          await pause(RETRY_MS);
+          continue;
+        }
         // Not readable, or the extension was reloaded: cannot check this video.
         if (settings.strict && err.name === 'SecurityError') video.setAttribute(FULL, '');
         else video.removeAttribute(FULL);
