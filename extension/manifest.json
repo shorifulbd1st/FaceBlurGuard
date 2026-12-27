@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Blurs qualifying female faces in web images. All processing happens on your own computer.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "offscreen", "activeTab"],
+  "permissions": ["storage", "offscreen"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
