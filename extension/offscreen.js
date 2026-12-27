@@ -14,6 +14,7 @@ const DETECT_MAX_SIZE = 640; // image is shrunk to this before detection
 const OUTPUT_MAX_SIZE = 1600; // blurred copy is never larger than this
 const MIN_FACE_PX = 12; // smaller faces are ignored (original image pixels)
 const MAX_FACES = 20;
+const FACE_BATCH = 4; // age and gender are estimated for this many faces at once
 // Below this score "faces" are mostly trees, clouds or the back of a head.
 const MIN_DETECT_SCORE = 0.5;
 
@@ -71,8 +72,8 @@ const humanConfig = {
     emotion: { enabled: false },
     antispoof: { enabled: false },
     liveness: { enabled: false },
-    // Gives age and gender. minConfidence 0: our own thresholds decide.
-    description: { enabled: true, modelPath: 'faceres.json', minConfidence: 0, skipFrames: 0, skipTime: 0 },
+    // Age and gender model. Loaded by the library, but run by describeFaces().
+    description: { enabled: true, modelPath: 'faceres.json' },
   },
 };
 
@@ -95,7 +96,13 @@ async function createHuman() {
       if (human.tf.getBackend() !== backend) throw new Error(`backend ${backend} is not available`);
       const loaded = human.models.loaded();
       if (!loaded.includes('blazeface') || !loaded.includes('faceres')) throw new Error(`models missing, loaded: ${loaded}`);
-      await withTimeout(human.detect(new OffscreenCanvas(256, 256).getContext('2d').canvas), 60000, 'test run');
+      human.config.face.description.enabled = false; // see describeFaces()
+      // Test run. Also prepares the GPU, which makes the first real image faster.
+      const [blank] = newCanvas(DETECT_MAX_SIZE, DETECT_MAX_SIZE);
+      await withTimeout(human.detect(blank), 60000, 'test run');
+      const face = { cx: 320, cy: 320, size: 200 };
+      await withTimeout(describeFaces(human, blank, [face]), 60000, 'test run');
+      await withTimeout(describeFaces(human, blank, [face, face]), 60000, 'test run');
       console.info('[FaceBlurGuard] AI ready, backend:', backend);
       return human;
     } catch (err) {
@@ -125,7 +132,7 @@ function newCanvas(width, height) {
 // The region is drawn on a SQUARE canvas because the model wants a square input
 // and squeezing the image would distort the faces.
 async function detectRegion(human, bitmap, region) {
-  const side = Math.min(DETECT_MAX_SIZE, Math.max(256, Math.round(region.size)));
+  const side = DETECT_MAX_SIZE; // always the same, so the GPU programs are reused
   const scale = side / region.size;
   const [canvas, ctx] = newCanvas(side, side);
   ctx.fillStyle = '#808080';
@@ -143,13 +150,73 @@ async function detectRegion(human, bitmap, region) {
       cy: region.y + (y + h / 2) * region.size,
       size: (Math.max(w, h) * region.size) / DETECTOR_BOX_SCALE,
       score: face.score,
-      gender: face.gender ?? 'unknown',
-      genderScore: face.genderScore ?? 0,
-      // The library leaves age out when it is exactly 0 (a baby). If the
-      // description model did run, a missing age therefore means 0.
-      age: face.age ?? (face.embedding?.length ? 0 : undefined),
     };
   });
+}
+
+// Estimates age and gender of all faces in one go. This does the same as
+// faceres.ts in the Human library, which would run the model face by face, and
+// again for every tile a face appears in. Here each face is cut out of the
+// original image, so small faces keep all their detail.
+async function describeFaces(human, bitmap, faces) {
+  const described = [];
+  for (let i = 0; i < faces.length; i += FACE_BATCH) {
+    described.push(...(await describeBatch(human, bitmap, faces.slice(i, i + FACE_BATCH))));
+  }
+  return described;
+}
+
+async function describeBatch(human, bitmap, faces) {
+  // The GPU needs time to prepare for each new batch size, so use only two.
+  const batch = faces.length === 1 ? 1 : FACE_BATCH;
+  const { tf } = human;
+  const model = human.models.models.faceres;
+  const side = model.inputs[0].shape[2];
+  const [canvas, ctx] = newCanvas(side, side * batch);
+  ctx.imageSmoothingQuality = 'high';
+  faces.forEach((face, i) => {
+    const crop = face.size * DETECTOR_BOX_SCALE;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, i * side, side, side);
+    ctx.clip();
+    const scale = side / crop;
+    const x = (crop / 2 - face.cx) * scale;
+    const y = (crop / 2 - face.cy) * scale + i * side;
+    ctx.drawImage(bitmap, x, y, bitmap.width * scale, bitmap.height * scale);
+    ctx.restore();
+  });
+
+  const outputs = tf.tidy(() => {
+    const input = tf.reshape(tf.cast(tf.browser.fromPixels(canvas), 'float32'), [batch, side, side, 3]);
+    return model.execute(input);
+  });
+  try {
+    const read = (columns) => outputs.find((tensor) => tensor.shape[1] === columns).data();
+    const [genders, ages] = await Promise.all([read(1), read(100)]);
+    return faces.map((face, i) => {
+      const value = genders[i]; // 0 = female ... 1 = male
+      return {
+        ...face,
+        gender: value <= 0.5 ? 'female' : value > 0.5 ? 'male' : 'unknown', // NaN = unknown
+        genderScore: Math.min(0.99, 2 * Math.abs(value - 0.5)) || 0,
+        age: decodeAge(ages.subarray(i * 100, (i + 1) * 100)),
+      };
+    });
+  } finally {
+    tf.dispose(outputs);
+  }
+}
+
+// The model gives 100 probabilities, one per year. Take the most likely year
+// and move it a little towards its more likely neighbour.
+function decodeAge(chances) {
+  let best = 0;
+  for (let i = 1; i < chances.length; i++) if (chances[i] > chances[best]) best = i;
+  if (!Number.isFinite(chances[best])) return undefined;
+  const before = chances[best - 1] ?? 0;
+  const after = chances[best + 1] ?? 0;
+  return Math.max(0, best + (before > after ? -10 * before : 10 * after));
 }
 
 // Start positions of tiles that together cover "length" completely.
@@ -181,11 +248,12 @@ async function detectFaces(bitmap) {
   }
 
   // The same face can be found several times: keep the most certain result.
+  // MAX_FACES per tile already limits the total.
   const faces = [];
   for (const face of found.sort((a, b) => b.score - a.score)) {
     if (face.size >= MIN_FACE_PX && !faces.some((other) => overlap(face, other) > SAME_FACE_OVERLAP)) faces.push(face);
   }
-  return faces;
+  return withTimeout(describeFaces(human, bitmap, faces), DETECT_TIMEOUT_MS, 'age and gender');
 }
 
 function shouldBlur(face, strict) {
