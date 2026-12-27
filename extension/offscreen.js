@@ -366,26 +366,45 @@ function renderBlurred(bitmap, faces, mimeType) {
 }
 
 // ------------------------------------------------------------- downloading --
+// "origin" is where the image really came from, after any redirects.
 async function download(url, credentials) {
   const response = await fetch(url, { credentials, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) throw new Error('image too large');
   const blob = await response.blob();
   if (blob.size > MAX_IMAGE_BYTES) throw new Error('image too large');
   if (/^(text\/|application\/json)/.test(blob.type)) throw new Error(`not an image: ${blob.type}`);
-  return blob;
+  return { blob, origin: new URL(response.url || url).origin };
+}
+
+// Addresses inside the user's own network, such as a router or a camera.
+function isLocalNetwork(origin) {
+  const host = new URL(origin).hostname.replace(/\.$/, '');
+  if (host.startsWith('[')) return !/^\[[23]/.test(host); // public IPv6 starts with 2 or 3
+  if (/^[\d.]+$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
+  }
+  return !host.includes('.') || /\.(localhost|local|lan|home|internal|intranet|corp|arpa)$/.test(host);
 }
 
 // The blurred copy is put into the web page, where the page's own scripts can
 // read its pixels. So an image from ANOTHER site is fetched without cookies: a
 // page must not be able to read somebody's private photo through us. When only
-// a request with cookies works, "isPrivate" is set and no pixels are returned.
+// a request with cookies works, or the image comes from the user's own network,
+// "isPrivate" is set and no pixels are returned. A page can also redirect its
+// own address to another site, so the address after redirects is what counts.
 async function loadImage(url, pageOrigin) {
-  if (url.startsWith('data:')) return { blob: await download(url, 'omit'), isPrivate: false };
-  if (new URL(url).origin === pageOrigin) return { blob: await download(url, 'include'), isPrivate: false };
+  if (/^data:/i.test(url)) return { blob: (await download(url, 'omit')).blob, isPrivate: false };
+  if (new URL(url).origin === pageOrigin) {
+    const { blob, origin } = await download(url, 'include');
+    if (origin === pageOrigin) return { blob, isPrivate: false };
+  }
   try {
-    return { blob: await download(url, 'omit'), isPrivate: false };
+    const { blob, origin } = await download(url, 'omit');
+    return { blob, isPrivate: origin !== pageOrigin && isLocalNetwork(origin) };
   } catch {
-    return { blob: await download(url, 'include'), isPrivate: true };
+    return { blob: (await download(url, 'include')).blob, isPrivate: true };
   }
 }
 
@@ -536,7 +555,8 @@ function recheckAfter({ checks }) {
 }
 
 async function analyzeFrame({ frame, stream: id }) {
-  const blob = await download(frame, 'omit');
+  if (!/^data:image\/jpeg[;,]/.test(frame)) throw new Error('not a video frame');
+  const { blob } = await download(frame, 'omit');
   lastFrameTime = performance.now();
   return enqueue('video', async () => {
     const stream = streams.get(id) ?? { tracks: [], thumbnail: null };
@@ -610,6 +630,9 @@ function restartIdleTimer() {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'offscreen') return false; // meant for someone else
+  // Only background.js may ask: it adds the true pageOrigin. A message straight
+  // from a tab could claim to be from any site, to get at its private images.
+  if (sender.id !== chrome.runtime.id || sender.tab) return false;
   const answer = message.frame ? analyzeFrame(message) : handleRequest(message);
   openRequests++;
   restartIdleTimer();

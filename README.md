@@ -29,7 +29,7 @@ This covers only telling women and men apart in faces that were found. Faces tha
 
 - Face detection is 100% local. No image, image address or result is sent to the developer or to any third party.
 - There are no analytics, no tracking and no remotely loaded code. The AI models are bundled with the extension.
-- To check an image, the extension downloads it again from the website that already hosts it. For images from another site this is first tried without cookies.
+- To check an image, the extension downloads it again from the website that already hosts it. For images from another site this is first tried without cookies. If an image can only be loaded with your login, or comes from your own home or office network, the page never receives a copy: the image is blurred completely if it needs blurring.
 - Your settings, including the list of sites where the extension is off, are stored in Chrome's own sync storage. If Chrome sync is on, Google syncs them between your devices.
 
 ## Install
