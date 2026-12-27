@@ -1,0 +1,8 @@
+{
+  "name": "face-blur-guard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome extension that blurs selected faces in web images, 100% locally.",
+  "scripts": {},
+  "license": "MIT"
+}

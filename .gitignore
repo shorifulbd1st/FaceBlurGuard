@@ -1,0 +1,11 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+*.zip
+dist/
+build/
+# personal photos added for local testing are never committed
+test/photos/*
+!test/photos/.gitkeep
