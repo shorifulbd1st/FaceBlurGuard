@@ -19,12 +19,13 @@ const faceBlurVideo = (() => {
   const PEEK_WIDTH = 32;
   const PEEK_HEIGHT = 18;
   const RETRY_MS = 500;
-  const FIRST_ANSWER_MS = 30000; // longest time a video stays fully blurred at the start
+  const FULL_BLUR_MAX_MS = 8000; // longest time a video stays fully blurred at the start
+  const ANSWER_TIMEOUT_MS = 20000; // an answer can get lost, e.g. when the extension is reloaded
   const FULL = 'data-fb-full';
   const BLUR_FACTOR = 0.18; // of the ellipse width
 
   let active = false;
-  const players = new Map(); // <video> -> { stream, busy, layer, again, ready, started }
+  const players = new Map(); // <video> -> { stream, busy, layer, boxes, again, peeked }
 
   const canvas = document.createElement('canvas');
   const peekCanvas = document.createElement('canvas');
@@ -146,10 +147,15 @@ const faceBlurVideo = (() => {
     const { stream } = player;
     player.peeked = peek(video);
     const frame = grabFrame(video);
-    const answer = await chrome.runtime.sendMessage({ target: 'background', frame, stream });
+    let timer;
+    const answer = await Promise.race([
+      chrome.runtime.sendMessage({ target: 'background', frame, stream }),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ANSWER_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
     if (!active || players.get(video) !== player || player.stream !== stream) return true; // outdated
     if (!answer || answer.error) return false;
-    player.ready = true;
     video.removeAttribute(FULL);
     draw(video, player, answer.boxes);
     return true;
@@ -160,7 +166,6 @@ const faceBlurVideo = (() => {
     if (!player || player.busy) return;
     player.busy = true;
     while (active && players.get(video) === player && video.isConnected && (player.again || !video.paused)) {
-      if (!player.ready && Date.now() - player.started > FIRST_ANSWER_MS) video.removeAttribute(FULL);
       if (video.readyState < 2 || !isVisible(video)) {
         await pause(RETRY_MS);
         continue;
@@ -193,11 +198,18 @@ const faceBlurVideo = (() => {
     let player = players.get(video);
     if (!player || isNew) {
       player?.layer?.remove();
-      player = { stream: crypto.randomUUID(), started: Date.now(), ready: false };
+      player = { stream: crypto.randomUUID() };
       players.set(video, player);
       sizeObserver.observe(video);
-      // Blur the whole video until the first answer is there.
-      if (isVisible(video)) video.setAttribute(FULL, '');
+      // Blur the whole video until the first answer is there, but never for long,
+      // whatever goes wrong.
+      if (isVisible(video)) {
+        const mine = player;
+        video.setAttribute(FULL, '');
+        setTimeout(() => {
+          if ((players.get(video) ?? mine) === mine) video.removeAttribute(FULL);
+        }, FULL_BLUR_MAX_MS);
+      }
     }
     player.again = true; // also check once if the video is paused
     run(video);
