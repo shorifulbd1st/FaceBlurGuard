@@ -19,38 +19,15 @@
       <input type="checkbox" class="switch" id="enabled">
     </label>
 
-    <label class="row">
-      <span class="text">
-        <strong>Strict mode</strong>
-        <small>মুখটি পুরুষের কি না নিশ্চিত না হলেও blur হবে। কোনো ছবি পরীক্ষা করা না গেলে পুরো ছবি blur হবে।</small>
-      </span>
-      <input type="checkbox" class="switch" id="strict">
-    </label>
-
-    <label class="row">
-      <span class="text">
-        <strong>Video-তেও blur</strong>
-        <small>YouTube-এর মতো site-এর চলন্ত video-তে কাজ করে। Computer একটু ধীর হলে বন্ধ রাখুন।</small>
-      </span>
-      <input type="checkbox" class="switch" id="video">
-    </label>
-
-    <div class="row stacked">
-      <label for="strength"><strong>Blur কতটা গাঢ়: <output id="strengthName"></output></strong></label>
-      <input type="range" id="strength" min="0" max="2" step="1">
-    </div>
-
     <section>
       <button type="button" id="toggleSite" disabled></button>
-      <h2>যেসব site-এ বন্ধ আছে</h2>
+      <h2 id="sitesTitle" hidden>যেসব site-এ বন্ধ আছে</h2>
       <ul id="sites"></ul>
-      <p id="noSites">কোনো site নেই</p>
     </section>
 
     <p id="error" role="alert" hidden></p>
     <footer>
-      <p>পরিবর্তন সাধারণত সাথে সাথেই কাজ করে। না করলে page-টি reload (F5) করুন।</p>
-      <p>সব কাজ আপনার computer-এই হয়, কোনো ছবি বাইরে পাঠানো হয় না।</p>
+      <p>শুধু মেয়েদের মুখ blur হয়। পরিবর্তন না দেখলে page reload (F5) করুন।</p>
     </footer>
     <script src="popup.js"></script>
   </body>

@@ -8,9 +8,9 @@ import { FACE_INPUT, loadFairFace } from './fairface.js';
 
 // ---------------------------------------------------------------- settings --
 // maleScore goes from -1 (surely female) to 1 (surely male). A face is left
-// alone only if its score is at least this high. Tuned with labelled photos.
-const MALE_SKIP_SCORE_NORMAL = 0.5;
-const MALE_SKIP_SCORE_STRICT = 0.95;
+// alone only if its score is at least this high. Normal mode blurs only faces
+// that look more female than male.
+const MALE_SKIP_SCORE = 0;
 // Females under 10 are not blurred: chance (0..1) that the face is under 10.
 const CHILD_SKIP_SCORE = 0.5;
 
@@ -34,7 +34,7 @@ const FACE_CROP = 1.35;
 const ELLIPSE_WIDTH = 1.35;
 const ELLIPSE_HEIGHT = 1.5;
 // Blur radius as a fraction of the face width.
-const BLUR_FACTOR = { low: 0.16, medium: 0.24, high: 0.36 };
+const BLUR_FACTOR = 0.24;
 const MIN_BLUR_PX = 4;
 
 const JPEG_QUALITY = 0.9;
@@ -298,17 +298,17 @@ async function detectFaces(bitmap) {
   return described;
 }
 
-function shouldBlur({ maleScore, childScore }, strict) {
+function shouldBlur({ maleScore, childScore }) {
   if (childScore >= CHILD_SKIP_SCORE) return false;
   // Written so that an unknown score (NaN) means "blur".
-  return !(maleScore >= (strict ? MALE_SKIP_SCORE_STRICT : MALE_SKIP_SCORE_NORMAL));
+  return !(maleScore >= MALE_SKIP_SCORE);
 }
 
 // ---------------------------------------------------------------- blurring --
-function blurFace(ctx, source, face, strength) {
+function blurFace(ctx, source, face) {
   const rx = (face.size * ELLIPSE_WIDTH) / 2;
   const ry = (face.size * ELLIPSE_HEIGHT) / 2;
-  const blur = Math.max(MIN_BLUR_PX, face.size * (BLUR_FACTOR[strength] ?? BLUR_FACTOR.medium));
+  const blur = Math.max(MIN_BLUR_PX, face.size * BLUR_FACTOR);
 
   // Area to redraw: the ellipse plus a margin, so the blur has real pixels to mix.
   const margin = blur * 2;
@@ -345,7 +345,7 @@ function hasTransparency(ctx, width, height) {
   return false;
 }
 
-async function renderBlurred(bitmap, faces, strength, mimeType) {
+async function renderBlurred(bitmap, faces, mimeType) {
   const scale = Math.min(1, OUTPUT_MAX_SIZE / Math.max(bitmap.width, bitmap.height));
   const [source, sourceCtx] = newCanvas(bitmap.width * scale, bitmap.height * scale);
   sourceCtx.imageSmoothingQuality = 'high';
@@ -353,7 +353,7 @@ async function renderBlurred(bitmap, faces, strength, mimeType) {
   const [output, ctx] = newCanvas(source.width, source.height);
   ctx.drawImage(source, 0, 0);
   for (const face of faces) {
-    blurFace(ctx, source, { ...face, cx: face.cx * scale, cy: face.cy * scale, size: face.size * scale }, strength);
+    blurFace(ctx, source, { ...face, cx: face.cx * scale, cy: face.cy * scale, size: face.size * scale });
   }
   // JPEG has no transparency (it would turn black), so use WebP when needed.
   const transparent = mimeType !== 'image/jpeg' && hasTransparency(sourceCtx, source.width, source.height);
@@ -469,16 +469,16 @@ async function shortKey(url) {
   return `data#${Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
-async function analyze({ url, strict, strength, pageOrigin }) {
+async function analyze({ url, pageOrigin }) {
   const { blob, isPrivate } = await loadImage(url, pageOrigin);
   if (blob.type.startsWith('image/svg')) return { blur: false }; // drawings, not photos
   return oneImageAtATime(async () => {
     const bitmap = await createImageBitmap(blob);
     try {
-      const faces = (await detectFaces(bitmap)).filter((face) => shouldBlur(face, strict));
+      const faces = (await detectFaces(bitmap)).filter(shouldBlur);
       if (!faces.length) return { blur: false };
       if (isPrivate) return { blur: true, full: true };
-      return { blur: true, dataUrl: await renderBlurred(bitmap, faces, strength, blob.type) };
+      return { blur: true, dataUrl: await renderBlurred(bitmap, faces, blob.type) };
     } finally {
       bitmap.close();
     }
@@ -488,7 +488,7 @@ async function analyze({ url, strict, strength, pageOrigin }) {
 async function handleRequest(request) {
   if (!/^(https?:|data:image\/)/i.test(request.url)) throw new Error('unsupported URL');
   // pageOrigin is part of the key: it decides whether pixels may be returned.
-  const key = [request.strict ? 'strict' : 'normal', request.strength, request.pageOrigin, await shortKey(request.url)].join('|');
+  const key = [request.pageOrigin, await shortKey(request.url)].join('|');
   const cached = cacheGet(key);
   if (cached) return cached;
   let promise = inFlight.get(key);
@@ -534,7 +534,7 @@ function isNewScene(stream, bitmap) {
   return sum / (16 * 9 * 3) > SCENE_CUT_DIFFERENCE;
 }
 
-async function analyzeFrame({ frame, stream: id, strict }) {
+async function analyzeFrame({ frame, stream: id }) {
   const blob = await download(frame, 'omit');
   lastFrameTime = performance.now();
   return enqueue('video', async () => {
@@ -581,7 +581,7 @@ async function analyzeFrame({ frame, stream: id, strict }) {
 
       // Ellipses as fractions of the video size: centre x, centre y, width, height.
       return {
-        boxes: stream.tracks.filter((track) => shouldBlur(track, strict)).map((t) => [
+        boxes: stream.tracks.filter(shouldBlur).map((t) => [
           t.cx / width,
           t.cy / height,
           (t.size * ELLIPSE_WIDTH * VIDEO_ELLIPSE) / width,

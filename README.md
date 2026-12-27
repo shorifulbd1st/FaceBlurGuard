@@ -8,9 +8,8 @@ A Chrome extension that finds faces in the images and videos on web pages and bl
 
 - Images stay hidden until they have been checked, so a face does not flash on screen before it is blurred.
 - Only an ellipse around the face is blurred, not the whole image.
-- **Normal mode** blurs a face aged 10 or more unless the AI is fairly sure it is male.
-- **Strict mode** blurs it unless the AI is almost certain it is male. An image that cannot be checked is blurred completely.
-- **Videos** are checked several times per second while they play, and blurred ellipses follow the faces. This can be switched off in the popup.
+- A face aged 10 or more is blurred only if the AI finds it more likely female than male.
+- **Videos** are checked several times per second while they play, and blurred ellipses follow the faces.
 
 ### Accuracy
 
@@ -18,10 +17,10 @@ Measured on 199 labelled faces (age 10 or older) from the FairFace validation se
 
 | | Women missed | Men blurred by mistake |
 | --- | --- | --- |
-| Normal, large faces | 5.0% | 2.5% |
-| Normal, faces shrunk to 28 px | 10.0% | 5.0% |
-| Strict, large faces | 1.3% | 14.3% |
-| Strict, faces shrunk to 28 px | 2.5% | 14.3% |
+| Large faces | 5.0% | 2.5% |
+| Faces shrunk to 28 px | 10.0% | 5.0% |
+
+These were measured with an earlier, more cautious setting. With the current one, expect fewer men blurred by mistake and more women missed. It has not been measured again.
 
 This covers only telling women and men apart in faces that were found. Faces that are not found at all are not counted.
 
@@ -53,9 +52,9 @@ Chrome 123 or newer is required.
 - The AI makes mistakes. Age and gender are estimates from appearance and can be wrong, especially for small, turned, covered or dark faces. Do not rely on it as a guarantee.
 - In videos, a new face can be visible for a moment before it is blurred. Very small faces are missed, and copy-protected videos (such as Netflix) cannot be checked.
 - CSS background images (such as the "Up next" card on YouTube), `<canvas>`, SVG images and images inside Shadow DOM are not covered.
-- Images under 60 px are skipped, and so are faces under 12 px.
+- Images under 60 px, or shown lower or narrower than 50 px on the page, are skipped, and so are faces under 12 px.
 - In an animated GIF or WebP only the first frame is checked. If it is blurred, the animation stops.
-- In normal mode, an image that cannot be checked, or that takes more than about 15 seconds, is shown. Strict mode blurs it instead.
+- An image that cannot be checked, or that takes more than about 15 seconds, is shown without blur.
 - The AI needs about 5 seconds after Chrome starts, or up to 15 seconds on computers without WebGPU. Until then, images stay hidden.
 - On a page with many large photos, the images appear one after another and not all at once.
 
@@ -96,9 +95,6 @@ npm run make-icons   # draws the icons again
 Address bar-এর পাশের puzzle icon থেকে **Face Blur Guard** খুলুন।
 
 - **Extension চালু:** পুরো extension চালু বা বন্ধ করে।
-- **Strict mode:** মুখটি পুরুষের কি না AI নিশ্চিত না হলেও blur করে। কোনো ছবি পরীক্ষা করা না গেলে পুরো ছবি blur হয়।
-- **Video-তেও blur:** চলন্ত video-তে মুখ blur করে। Computer ধীর হয়ে গেলে বন্ধ রাখুন।
-- **Blur কতটা গাঢ়:** হালকা, মাঝারি বা বেশি।
 - **এই site-এ বন্ধ রাখো:** শুধু ওই site-এ extension বন্ধ থাকে। নিচের তালিকা থেকে মুছলে আবার চালু হয়।
 
 ### সীমাবদ্ধতা
@@ -107,4 +103,4 @@ Address bar-এর পাশের puzzle icon থেকে **Face Blur Guard** 
 - Video-তে নতুন মুখ blur হওয়ার আগে এক মুহূর্ত দেখা যেতে পারে।
 - Chrome চালু করার পর AI তৈরি হতে প্রায় ৫ সেকেন্ড (পুরোনো computer-এ ১৫ সেকেন্ড পর্যন্ত) লাগে, ততক্ষণ ছবি লুকানো থাকে।
 - CSS background image এবং খুব ছোট ছবি (৬০px-এর কম) পরীক্ষা করা হয় না।
-- Normal mode-এ কোনো ছবি পরীক্ষা করা না গেলে সেটি blur ছাড়াই দেখা যাবে। এটি না চাইলে Strict mode চালু রাখুন।
+- কোনো ছবি পরীক্ষা করা না গেলে সেটি blur ছাড়াই দেখা যাবে।

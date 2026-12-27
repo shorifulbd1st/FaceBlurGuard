@@ -1,9 +1,7 @@
 // Face Blur Guard - popup. Reads and writes the settings in chrome.storage.sync.
 // Open pages notice the change by themselves (see content.js).
 
-const DEFAULTS = { enabled: true, strict: false, video: true, strength: 'medium', whitelist: [] };
-const STRENGTHS = ['low', 'medium', 'high'];
-const STRENGTH_NAMES = { low: 'হালকা', medium: 'মাঝারি', high: 'বেশি' };
+const DEFAULTS = { enabled: true, whitelist: [] };
 
 const $ = (id) => document.getElementById(id);
 let settings = { ...DEFAULTS };
@@ -11,10 +9,6 @@ let currentSite = null; // hostname of the open tab, null for chrome:// pages et
 
 function render() {
   $('enabled').checked = settings.enabled;
-  $('strict').checked = settings.strict;
-  $('video').checked = settings.video;
-  $('strength').value = STRENGTHS.indexOf(settings.strength);
-  $('strengthName').textContent = STRENGTH_NAMES[settings.strength];
 
   const button = $('toggleSite');
   button.disabled = !currentSite;
@@ -23,7 +17,7 @@ function render() {
   else button.textContent = 'এই site-এ বন্ধ রাখো';
   button.title = currentSite ?? '';
 
-  $('noSites').hidden = settings.whitelist.length > 0;
+  $('sitesTitle').hidden = settings.whitelist.length === 0;
   $('sites').replaceChildren(
     ...settings.whitelist.map((site) => {
       const item = document.createElement('li');
@@ -65,13 +59,6 @@ async function init() {
 }
 
 $('enabled').addEventListener('change', (event) => save({ enabled: event.target.checked }));
-$('strict').addEventListener('change', (event) => save({ strict: event.target.checked }));
-$('video').addEventListener('change', (event) => save({ video: event.target.checked }));
-$('strength').addEventListener('input', (event) => {
-  $('strengthName').textContent = STRENGTH_NAMES[STRENGTHS[event.target.value]];
-});
-// Saved only when the slider is released: storage.sync limits writes per minute.
-$('strength').addEventListener('change', (event) => save({ strength: STRENGTHS[event.target.value] }));
 $('toggleSite').addEventListener('click', () => {
   const { whitelist } = settings;
   save({

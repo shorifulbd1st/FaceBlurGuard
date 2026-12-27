@@ -35,13 +35,12 @@ async function askOffscreen(message) {
 }
 
 async function check(request, sender) {
-  const message = { target: 'offscreen', strict: Boolean(request.strict) };
+  const message = { target: 'offscreen' };
   if (request.frame) {
     Object.assign(message, { frame: request.frame, stream: request.stream }); // from video.js
   } else {
     Object.assign(message, {
       url: String(request.url),
-      strength: request.strength,
       pageOrigin: sender.origin ?? '', // told by Chrome, so a page cannot fake it
     });
   }

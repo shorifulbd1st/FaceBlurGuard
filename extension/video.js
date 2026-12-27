@@ -10,10 +10,9 @@ const faceBlurVideo = (() => {
   const RETRY_MS = 500;
   const FIRST_ANSWER_MS = 30000; // longest time a video stays fully blurred at the start
   const FULL = 'data-fb-full';
-  const BLUR_FACTOR = { low: 0.12, medium: 0.18, high: 0.27 }; // of the ellipse width
+  const BLUR_FACTOR = 0.18; // of the ellipse width
 
   let active = false;
-  let settings = {};
   const players = new Map(); // <video> -> { stream, busy, layer, again, ready, started }
 
   const canvas = document.createElement('canvas');
@@ -79,7 +78,7 @@ const faceBlurVideo = (() => {
       }
       const width = w * area.width;
       const height = h * area.height;
-      const blur = `blur(${Math.max(6, Math.round(width * (BLUR_FACTOR[settings.strength] ?? BLUR_FACTOR.medium)))}px)`;
+      const blur = `blur(${Math.max(6, Math.round(width * BLUR_FACTOR))}px)`;
       Object.assign(spot.style, {
         width: `${width}px`,
         height: `${height}px`,
@@ -102,7 +101,7 @@ const faceBlurVideo = (() => {
   async function check(video, player) {
     const { stream } = player;
     const frame = await grabFrame(video);
-    const answer = await chrome.runtime.sendMessage({ target: 'background', frame, stream, strict: settings.strict });
+    const answer = await chrome.runtime.sendMessage({ target: 'background', frame, stream });
     if (!active || players.get(video) !== player || player.stream !== stream) return true; // outdated
     if (!answer || answer.error) return false;
     player.ready = true;
@@ -116,7 +115,7 @@ const faceBlurVideo = (() => {
     if (!player || player.busy) return;
     player.busy = true;
     while (active && players.get(video) === player && video.isConnected && (player.again || !video.paused)) {
-      if (!player.ready && Date.now() - player.started > FIRST_ANSWER_MS && !settings.strict) video.removeAttribute(FULL);
+      if (!player.ready && Date.now() - player.started > FIRST_ANSWER_MS) video.removeAttribute(FULL);
       if (video.readyState < 2 || !isVisible(video)) {
         await pause(RETRY_MS);
         continue;
@@ -135,8 +134,7 @@ const faceBlurVideo = (() => {
           continue;
         }
         // Not readable, or the extension was reloaded: cannot check this video.
-        if (settings.strict && err.name === 'SecurityError') video.setAttribute(FULL, '');
-        else video.removeAttribute(FULL);
+        video.removeAttribute(FULL);
         break;
       }
       await pause(Math.max(0, MIN_INTERVAL_MS - (performance.now() - begin)));
@@ -173,8 +171,7 @@ const faceBlurVideo = (() => {
   listen('seeked', false);
 
   return {
-    update(on, newSettings) {
-      settings = newSettings;
+    update(on) {
       active = on;
       for (const [video, player] of players) {
         player.layer?.remove();

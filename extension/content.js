@@ -4,8 +4,9 @@
 
 (() => {
   // -------------------------------------------------------------- settings --
-  const DEFAULTS = { enabled: true, strict: false, video: true, strength: 'medium', whitelist: [] };
+  const DEFAULTS = { enabled: true, whitelist: [] };
   const MIN_IMAGE_PX = 60; // smaller images are icons and logos
+  const MIN_SHOWN_PX = 50; // so are images shown this low or narrow on the page
   const MAX_PARALLEL = 4; // requests at once per frame, so waiting images don't time out
   const SAFETY_TIMEOUT_MS = 15000;
   const AI_START_MS = 45000; // extra patience while the AI is still starting
@@ -72,11 +73,6 @@
       img.setAttribute(FULL, '');
       img.setAttribute(DONE, '');
     });
-  }
-
-  function fail(img, state) {
-    if (settings.strict) blurWhole(img, state);
-    else show(img, state);
   }
 
   // ------------------------------------------------------- replacing an image --
@@ -156,11 +152,11 @@
     queue.clear();
     observer.disconnect();
     document.documentElement?.setAttribute(OFF, '');
-    faceBlurVideo.update(false, settings);
+    faceBlurVideo.update(false);
   }
 
   async function ask(url) {
-    const request = { target: 'background', url, strict: settings.strict, strength: settings.strength };
+    const request = { target: 'background', url };
     try {
       const answer = (await chrome.runtime.sendMessage(request)) ?? { error: 'no answer' };
       aiAnswered = true;
@@ -227,7 +223,7 @@
         timer = setTimeout(giveUp, 1000);
         return;
       }
-      if (isCurrent()) fail(img, state);
+      if (isCurrent()) show(img, state);
       freeSlot();
     };
     timer = setTimeout(giveUp, SAFETY_TIMEOUT_MS);
@@ -241,9 +237,7 @@
       start(img);
       return;
     }
-    if (result.error) {
-      fail(img, state);
-    } else if (!result.blur) {
+    if (result.error || !result.blur) {
       show(img, state);
     } else if (result.dataUrl) {
       hide(img); // only matters if the safety net already showed it
@@ -311,8 +305,10 @@
   function onReady(img, state) {
     const url = img.currentSrc;
     const { naturalWidth: width, naturalHeight: height } = img;
-    // Nothing to see, or too small to contain a recognizable face.
-    if (!url || width < MIN_IMAGE_PX || height < MIN_IMAGE_PX) {
+    // Nothing to see, or too small to contain a recognizable face. A size of 0
+    // on the page means "not laid out", so such an image is still checked.
+    const shownSmall = [img.clientWidth, img.clientHeight].some((side) => side > 0 && side < MIN_SHOWN_PX);
+    if (!url || width < MIN_IMAGE_PX || height < MIN_IMAGE_PX || shownSmall) {
       state.url = url;
       show(img, state);
       return;
@@ -424,7 +420,7 @@
     document.documentElement?.toggleAttribute(OFF, !on);
     active = on;
     if (on) images.forEach(start);
-    faceBlurVideo.update(on && settings.video, settings); // see video.js
+    faceBlurVideo.update(on); // see video.js
   }
 
   function loadSettings() {
