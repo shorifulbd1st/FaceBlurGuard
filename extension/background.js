@@ -34,14 +34,17 @@ async function askOffscreen(message) {
   return response;
 }
 
-async function checkImage(request, sender) {
-  const message = {
-    target: 'offscreen',
-    url: String(request.url),
-    strict: Boolean(request.strict),
-    strength: request.strength,
-    pageOrigin: sender.origin ?? '', // told by Chrome, so a page cannot fake it
-  };
+async function check(request, sender) {
+  const message = { target: 'offscreen', strict: Boolean(request.strict) };
+  if (request.frame) {
+    Object.assign(message, { frame: request.frame, stream: request.stream }); // from video.js
+  } else {
+    Object.assign(message, {
+      url: String(request.url),
+      strength: request.strength,
+      pageOrigin: sender.origin ?? '', // told by Chrome, so a page cannot fake it
+    });
+  }
   try {
     return await askOffscreen(message);
   } catch {
@@ -53,7 +56,7 @@ async function checkImage(request, sender) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'background') return false;
-  checkImage(message, sender).then(sendResponse, (err) => sendResponse({ error: String(err?.message ?? err) }));
+  check(message, sender).then(sendResponse, (err) => sendResponse({ error: String(err?.message ?? err) }));
   return true; // the answer comes later
 });
 

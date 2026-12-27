@@ -4,10 +4,11 @@
 
 (() => {
   // -------------------------------------------------------------- settings --
-  const DEFAULTS = { enabled: true, strict: false, strength: 'medium', whitelist: [] };
+  const DEFAULTS = { enabled: true, strict: false, video: true, strength: 'medium', whitelist: [] };
   const MIN_IMAGE_PX = 60; // smaller images are icons and logos
   const MAX_PARALLEL = 4; // requests at once per frame, so waiting images don't time out
   const SAFETY_TIMEOUT_MS = 15000;
+  const AI_START_MS = 45000; // extra patience while the AI is still starting
   const NEAR_VIEWPORT = '800px'; // images this close to the screen go first
   const MAX_SWAPS = 8; // page keeps undoing our change: stop fighting, blur it all
   const SWAP_WINDOW_MS = 2000;
@@ -31,6 +32,8 @@
 
   const queue = new Set(); // images waiting to be sent to the AI
   let running = 0;
+  const pageStart = Date.now();
+  let aiAnswered = false; // did this page get any answer yet?
 
   const isImage = (node) => node.localName === 'img';
 
@@ -153,12 +156,15 @@
     queue.clear();
     observer.disconnect();
     document.documentElement?.setAttribute(OFF, '');
+    faceBlurVideo.update(false, settings);
   }
 
   async function ask(url) {
     const request = { target: 'background', url, strict: settings.strict, strength: settings.strength };
     try {
-      return (await chrome.runtime.sendMessage(request)) ?? { error: 'no answer' };
+      const answer = (await chrome.runtime.sendMessage(request)) ?? { error: 'no answer' };
+      aiAnswered = true;
+      return answer;
     } catch (err) {
       if (!extensionAlive()) shutDown();
       return { error: String(err) };
@@ -215,10 +221,16 @@
     };
     // Safety net: never leave an image hidden forever. The answer is still
     // used if it arrives later.
-    const timer = setTimeout(() => {
+    let timer;
+    const giveUp = () => {
+      if (!aiAnswered && isCurrent() && Date.now() - pageStart < AI_START_MS) {
+        timer = setTimeout(giveUp, 1000);
+        return;
+      }
       if (isCurrent()) fail(img, state);
       freeSlot();
-    }, SAFETY_TIMEOUT_MS);
+    };
+    timer = setTimeout(giveUp, SAFETY_TIMEOUT_MS);
 
     const result = await check(img, url).catch((err) => ({ error: String(err) }));
     clearTimeout(timer);
@@ -412,6 +424,7 @@
     document.documentElement?.toggleAttribute(OFF, !on);
     active = on;
     if (on) images.forEach(start);
+    faceBlurVideo.update(on && settings.video, settings); // see video.js
   }
 
   function loadSettings() {

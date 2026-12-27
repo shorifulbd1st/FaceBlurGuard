@@ -1,6 +1,6 @@
 # Face Blur Guard
 
-A Chrome extension that finds faces in the images on web pages and blurs only the faces of females whose estimated age is 10 or older. Men, younger children, backgrounds and text stay as they are. The AI runs entirely on your own computer.
+A Chrome extension that finds faces in the images and videos on web pages and blurs only the faces of females whose estimated age is 10 or older. Men, younger children, backgrounds and text stay as they are. The AI runs entirely on your own computer.
 
 [বাংলায় install করার নিয়ম](#বাংলা-নির্দেশনা)
 
@@ -8,8 +8,22 @@ A Chrome extension that finds faces in the images on web pages and blurs only th
 
 - Images stay hidden until they have been checked, so a face does not flash on screen before it is blurred.
 - Only an ellipse around the face is blurred, not the whole image.
-- **Normal mode** blurs a face aged 10 or more when the AI estimates "female", or "male" with a score below 0.2 (too unsure to tell).
-- **Strict mode** blurs every face aged 10 or more unless it is confidently male (score of at least 0.75). An image that cannot be checked is blurred completely.
+- **Normal mode** blurs a face aged 10 or more unless the AI is fairly sure it is male.
+- **Strict mode** blurs it unless the AI is almost certain it is male. An image that cannot be checked is blurred completely.
+- **Videos** are checked about 10 times per second while they play, and blurred ellipses follow the faces. This can be switched off in the popup.
+
+### Accuracy
+
+Measured on 199 labelled faces (age 10 or older) from the FairFace validation set that were not used for tuning:
+
+| | Women missed | Men blurred by mistake |
+| --- | --- | --- |
+| Normal, large faces | 5.0% | 3.4% |
+| Normal, faces shrunk to 28 px | 10.0% | 2.5% |
+| Strict, large faces | 2.5% | 11.8% |
+| Strict, faces shrunk to 28 px | 2.5% | 15.1% |
+
+This covers only telling women and men apart in faces that were found. Faces that are not found at all are not counted.
 
 ## Privacy
 
@@ -37,10 +51,12 @@ Chrome 123 or newer is required.
 ## Known limitations
 
 - The AI makes mistakes. Age and gender are estimates from appearance and can be wrong, especially for small, turned, covered or dark faces. Do not rely on it as a guarantee.
-- CSS background images, videos, `<canvas>`, SVG images and images inside Shadow DOM are not covered.
+- In videos, a new face can be visible for a moment before it is blurred. Very small faces are missed, and copy-protected videos (such as Netflix) cannot be checked.
+- CSS background images (such as the "Up next" card on YouTube), `<canvas>`, SVG images and images inside Shadow DOM are not covered.
 - Images under 60 px are skipped, and so are faces under 12 px.
 - In an animated GIF or WebP only the first frame is checked. If it is blurred, the animation stops.
 - In normal mode, an image that cannot be checked, or that takes more than about 15 seconds, is shown. Strict mode blurs it instead.
+- The AI needs 10 to 15 seconds after Chrome starts. Until then, images stay hidden.
 - On a page with many large photos, the images appear one after another and not all at once.
 
 ## Development
@@ -50,20 +66,21 @@ Chrome 123 or newer is required.
 ```
 npm install
 npm test             # serves the test page at http://localhost:8080
-npm run copy-human   # copies the Human library and models into extension/
+npm run copy-human   # copies the Human library and face detection model into extension/
 npm run make-icons   # draws the icons again
 ```
 
 ## Credits
 
 - [Human](https://github.com/vladmandic/human) by Vladimir Mandic, MIT License. The license text is in [extension/lib/human.LICENSE.txt](extension/lib/human.LICENSE.txt). The bundled copy has two small changes, made by `scripts/copy-human.mjs`: the source map link and the default CDN address were removed.
+- [FairFace](https://github.com/dchen236/FairFace) age and gender model by Kimmo Kärkkäinen and Jungseock Joo, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), from the ONNX version by [yakhyo](https://github.com/yakhyo/fairface-onnx). Changed by `scripts/convert-fairface.mjs`: converted to 8-bit weights, and the race output was removed.
 - The test page links to photos from [Unsplash](https://unsplash.com/license).
 
 ---
 
 ## বাংলা নির্দেশনা
 
-এই extension website-এর ছবিতে মুখ খুঁজে বের করে এবং শুধু ১০ বছর বা তার বেশি বয়সী নারীদের মুখ blur করে। সব কাজ আপনার নিজের computer-এ হয়, কোনো ছবি বাইরে পাঠানো হয় না।
+এই extension website-এর ছবি ও video-তে মুখ খুঁজে বের করে এবং শুধু ১০ বছর বা তার বেশি বয়সী নারীদের মুখ blur করে। সব কাজ আপনার নিজের computer-এ হয়, কোনো ছবি বাইরে পাঠানো হয় না।
 
 ### Windows-এ install
 
@@ -80,11 +97,14 @@ Address bar-এর পাশের puzzle icon থেকে **Face Blur Guard** 
 
 - **Extension চালু:** পুরো extension চালু বা বন্ধ করে।
 - **Strict mode:** মুখটি পুরুষের কি না AI নিশ্চিত না হলেও blur করে। কোনো ছবি পরীক্ষা করা না গেলে পুরো ছবি blur হয়।
+- **Video-তেও blur:** চলন্ত video-তে মুখ blur করে। Computer ধীর হয়ে গেলে বন্ধ রাখুন।
 - **Blur কতটা গাঢ়:** হালকা, মাঝারি বা বেশি।
 - **এই site-এ বন্ধ রাখো:** শুধু ওই site-এ extension বন্ধ থাকে। নিচের তালিকা থেকে মুছলে আবার চালু হয়।
 
 ### সীমাবদ্ধতা
 
 - AI কখনো ১০০% নির্ভুল নয়। বয়স ও লিঙ্গ শুধু চেহারা দেখে করা অনুমান।
-- Video, CSS background image এবং খুব ছোট ছবি (৬০px-এর কম) পরীক্ষা করা হয় না।
+- Video-তে নতুন মুখ blur হওয়ার আগে এক মুহূর্ত দেখা যেতে পারে।
+- Chrome চালু করার পর AI তৈরি হতে ১০-১৫ সেকেন্ড লাগে, ততক্ষণ ছবি লুকানো থাকে।
+- CSS background image এবং খুব ছোট ছবি (৬০px-এর কম) পরীক্ষা করা হয় না।
 - Normal mode-এ কোনো ছবি পরীক্ষা করা না গেলে সেটি blur ছাড়াই দেখা যাবে। এটি না চাইলে Strict mode চালু রাখুন।

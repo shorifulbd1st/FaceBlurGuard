@@ -1,7 +1,7 @@
 // Face Blur Guard - popup. Reads and writes the settings in chrome.storage.sync.
 // Open pages notice the change by themselves (see content.js).
 
-const DEFAULTS = { enabled: true, strict: false, strength: 'medium', whitelist: [] };
+const DEFAULTS = { enabled: true, strict: false, video: true, strength: 'medium', whitelist: [] };
 const STRENGTHS = ['low', 'medium', 'high'];
 const STRENGTH_NAMES = { low: 'হালকা', medium: 'মাঝারি', high: 'বেশি' };
 
@@ -12,6 +12,7 @@ let currentSite = null; // hostname of the open tab, null for chrome:// pages et
 function render() {
   $('enabled').checked = settings.enabled;
   $('strict').checked = settings.strict;
+  $('video').checked = settings.video;
   $('strength').value = STRENGTHS.indexOf(settings.strength);
   $('strengthName').textContent = STRENGTH_NAMES[settings.strength];
 
@@ -65,6 +66,7 @@ async function init() {
 
 $('enabled').addEventListener('change', (event) => save({ enabled: event.target.checked }));
 $('strict').addEventListener('change', (event) => save({ strict: event.target.checked }));
+$('video').addEventListener('change', (event) => save({ video: event.target.checked }));
 $('strength').addEventListener('input', (event) => {
   $('strengthName').textContent = STRENGTH_NAMES[STRENGTHS[event.target.value]];
 });

@@ -1,4 +1,4 @@
-// Copies the prebuilt Human library and the two models we need out of
+// Copies the prebuilt Human library and the face detection model out of
 // node_modules into the extension folder. Run with: npm run copy-human
 import { readFileSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,5 @@ if (code === before || code.includes('cdn.jsdelivr.net')) throw new Error('CDN a
 writeFileSync(path.join(lib, 'human.esm.js'), code);
 copyFileSync(path.join(from, 'LICENSE'), path.join(lib, 'human.LICENSE.txt'));
 
-for (const name of ['blazeface', 'faceres']) {
-  for (const ext of ['json', 'bin']) copyFileSync(path.join(from, 'models', `${name}.${ext}`), path.join(models, `${name}.${ext}`));
-}
-console.log('Human library and models copied.');
+for (const file of ['blazeface.json', 'blazeface.bin']) copyFileSync(path.join(from, 'models', file), path.join(models, file));
+console.log('Human library and face detection model copied.');

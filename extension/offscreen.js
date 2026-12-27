@@ -4,14 +4,15 @@
 // server except to download the image itself from the site that hosts it.
 
 import { Human } from './lib/human.esm.js';
+import { FACE_INPUT, loadFairFace } from './fairface.js';
 
 // ---------------------------------------------------------------- settings --
-const MIN_AGE = 10; // females estimated at this age or older are blurred
-// A face is skipped only if the AI says "male" with at least this score (0..1).
-// Real women, e.g. with glasses in a group photo, often get "female" with a
-// score near 0, so asking for a high "female" score would miss them.
-const MALE_SKIP_SCORE_NORMAL = 0.2;
-const MALE_SKIP_SCORE_STRICT = 0.75;
+// maleScore goes from -1 (surely female) to 1 (surely male). A face is left
+// alone only if its score is at least this high. Tuned with labelled photos.
+const MALE_SKIP_SCORE_NORMAL = 0.5;
+const MALE_SKIP_SCORE_STRICT = 0.95;
+// Females under 10 are not blurred: chance (0..1) that the face is under 10.
+const CHILD_SKIP_SCORE = 0.5;
 
 const DETECT_MAX_SIZE = 640; // image is shrunk to this before detection
 const OUTPUT_MAX_SIZE = 1600; // blurred copy is never larger than this
@@ -28,6 +29,8 @@ const TILE_FRACTION = 0.55; // tile side as a fraction of the longest side
 const TILE_SKIP_FACE = 0.22; // not needed if a face this large was already found
 const SAME_FACE_OVERLAP = 0.3;
 
+// Size of the square cut out for the age and gender model, relative to the face.
+const FACE_CROP = 1.35;
 // Human returns a face box that is already enlarged by this factor.
 const DETECTOR_BOX_SCALE = 1.4;
 // Ellipse size relative to the tight face (eyebrows-to-chin) size.
@@ -75,12 +78,12 @@ const humanConfig = {
     emotion: { enabled: false },
     antispoof: { enabled: false },
     liveness: { enabled: false },
-    // Age and gender model. Loaded by the library, but run by describeFaces().
-    description: { enabled: true, modelPath: 'faceres.json' },
+    description: { enabled: false }, // we use the more accurate FairFace model
   },
 };
 
 let humanPromise = null;
+let runFairFace = null;
 
 function getHuman() {
   humanPromise ??= createHuman().catch((err) => {
@@ -98,8 +101,8 @@ async function createHuman() {
       await withTimeout(human.load(), 60000, 'model load');
       if (human.tf.getBackend() !== backend) throw new Error(`backend ${backend} is not available`);
       const loaded = human.models.loaded();
-      if (!loaded.includes('blazeface') || !loaded.includes('faceres')) throw new Error(`models missing, loaded: ${loaded}`);
-      human.config.face.description.enabled = false; // see describeFaces()
+      if (!loaded.includes('blazeface')) throw new Error(`models missing, loaded: ${loaded}`);
+      runFairFace = await withTimeout(loadFairFace(human.tf, humanConfig.modelBasePath), 60000, 'model load');
       // Test run. Also prepares the GPU, which makes the first real image faster.
       const [blank] = newCanvas(DETECT_MAX_SIZE, DETECT_MAX_SIZE);
       await withTimeout(human.detect(blank), 60000, 'test run');
@@ -157,9 +160,7 @@ async function detectRegion(human, bitmap, region) {
   });
 }
 
-// Estimates age and gender of all faces in one go. This does the same as
-// faceres.ts in the Human library, which would run the model face by face, and
-// again for every tile a face appears in. Here each face is cut out of the
+// Adds maleScore and childScore to all faces. Each face is cut out of the
 // original image, so small faces keep all their detail.
 async function describeFaces(human, bitmap, faces) {
   const described = [];
@@ -173,53 +174,37 @@ async function describeBatch(human, bitmap, faces) {
   // The GPU needs time to prepare for each new batch size, so use only two.
   const batch = faces.length === 1 ? 1 : FACE_BATCH;
   const { tf } = human;
-  const model = human.models.models.faceres;
-  const side = model.inputs[0].shape[2];
-  const [canvas, ctx] = newCanvas(side, side * batch);
+  const side = FACE_INPUT;
+  const [canvas, ctx] = newCanvas(side, side * batch); // faces below each other
   ctx.imageSmoothingQuality = 'high';
   faces.forEach((face, i) => {
-    const crop = face.size * DETECTOR_BOX_SCALE;
+    const crop = face.size * FACE_CROP;
+    const scale = side / crop;
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, i * side, side, side);
     ctx.clip();
-    const scale = side / crop;
-    const x = (crop / 2 - face.cx) * scale;
-    const y = (crop / 2 - face.cy) * scale + i * side;
-    ctx.drawImage(bitmap, x, y, bitmap.width * scale, bitmap.height * scale);
+    ctx.translate(0, i * side);
+    ctx.scale(scale, scale);
+    ctx.drawImage(bitmap, crop / 2 - face.cx, crop / 2 - face.cy);
     ctx.restore();
   });
 
-  const outputs = tf.tidy(() => {
-    const input = tf.reshape(tf.cast(tf.browser.fromPixels(canvas), 'float32'), [batch, side, side, 3]);
-    return model.execute(input);
+  const output = tf.tidy(() => {
+    const pixels = tf.cast(tf.browser.fromPixels(canvas), 'float32');
+    return runFairFace(tf.reshape(pixels, [batch, side, side, 3]));
   });
   try {
-    const read = (columns) => outputs.find((tensor) => tensor.shape[1] === columns).data();
-    const [genders, ages] = await Promise.all([read(1), read(100)]);
+    const values = await output.data();
     return faces.map((face, i) => {
-      const value = genders[i]; // 0 = female ... 1 = male
-      return {
-        ...face,
-        gender: value <= 0.5 ? 'female' : value > 0.5 ? 'male' : 'unknown', // NaN = unknown
-        genderScore: Math.min(0.99, 2 * Math.abs(value - 0.5)) || 0,
-        age: decodeAge(ages.subarray(i * 100, (i + 1) * 100)),
-      };
+      const [male, female, ...ages] = values.subarray(i * 11, (i + 1) * 11);
+      const chances = ages.map(Math.exp); // groups: 0-2, 3-9, 10-19, 20-29, ...
+      const total = chances.reduce((a, b) => a + b);
+      return { ...face, maleScore: Math.tanh((male - female) / 2), childScore: (chances[0] + chances[1]) / total };
     });
   } finally {
-    tf.dispose(outputs);
+    output.dispose();
   }
-}
-
-// The model gives 100 probabilities, one per year. Take the most likely year
-// and move it a little towards its more likely neighbour.
-function decodeAge(chances) {
-  let best = 0;
-  for (let i = 1; i < chances.length; i++) if (chances[i] > chances[best]) best = i;
-  if (!Number.isFinite(chances[best])) return undefined;
-  const before = chances[best - 1] ?? 0;
-  const after = chances[best + 1] ?? 0;
-  return Math.max(0, best + (before > after ? -10 * before : 10 * after));
 }
 
 // Start positions of tiles that together cover "length" completely.
@@ -259,11 +244,10 @@ async function detectFaces(bitmap) {
   return withTimeout(describeFaces(human, bitmap, faces), DETECT_TIMEOUT_MS, 'age and gender');
 }
 
-function shouldBlur(face, strict) {
-  const adult = !Number.isFinite(face.age) || face.age >= MIN_AGE; // unknown age = adult
-  if (!adult) return false;
-  const limit = strict ? MALE_SKIP_SCORE_STRICT : MALE_SKIP_SCORE_NORMAL;
-  return !(face.gender === 'male' && face.genderScore >= limit);
+function shouldBlur({ maleScore, childScore }, strict) {
+  if (childScore >= CHILD_SKIP_SCORE) return false;
+  // Written so that an unknown score (NaN) means "blur".
+  return !(maleScore >= (strict ? MALE_SKIP_SCORE_STRICT : MALE_SKIP_SCORE_NORMAL));
 }
 
 // ---------------------------------------------------------------- blurring --
@@ -357,14 +341,41 @@ async function loadImage(url, pageOrigin) {
 }
 
 // ------------------------------------------------------------ queue + cache --
-let queue = Promise.resolve();
+const waiting = { video: [], image: [] };
+let working = false;
 let failuresInARow = 0;
 
-// Runs AI jobs strictly one after another.
-function enqueue(job) {
-  const result = queue.then(job);
-  queue = result.catch(() => {});
-  return result;
+// Runs AI jobs strictly one after another. If both kinds are waiting, they take
+// turns: a playing video must not hold up the images, or the other way round.
+function enqueue(kind, job) {
+  return new Promise((resolve, reject) => {
+    waiting[kind].push({ job, resolve, reject });
+    work();
+  });
+}
+
+async function work() {
+  if (working) return;
+  working = true;
+  let videoTurn = true;
+  for (;;) {
+    const [first, second] = videoTurn ? [waiting.video, waiting.image] : [waiting.image, waiting.video];
+    const next = first.shift() ?? second.shift();
+    if (!next) break;
+    videoTurn = !videoTurn;
+    try {
+      next.resolve(await next.job());
+      failuresInARow = 0;
+    } catch (err) {
+      // Several failures: probably a lost GPU context. Start with a fresh model.
+      if (++failuresInARow >= 2) {
+        failuresInARow = 0;
+        humanPromise = null;
+      }
+      next.reject(err);
+    }
+  }
+  working = false;
 }
 
 const cache = new Map(); // key -> { result, chars }; Map order = least recently used first
@@ -400,21 +411,13 @@ async function analyze({ url, strict, strength, pageOrigin }) {
   const { blob, isPrivate } = await loadImage(url, pageOrigin);
   if (blob.type.startsWith('image/svg')) return { blur: false }; // drawings, not photos
   // Decoding waits in the queue too, so only one large bitmap is in memory.
-  return enqueue(async () => {
+  return enqueue('image', async () => {
     const bitmap = await createImageBitmap(blob);
     try {
       const faces = (await detectFaces(bitmap)).filter((face) => shouldBlur(face, strict));
-      failuresInARow = 0;
       if (!faces.length) return { blur: false };
       if (isPrivate) return { blur: true, full: true };
       return { blur: true, dataUrl: await renderBlurred(bitmap, faces, strength, blob.type) };
-    } catch (err) {
-      // Probably a lost GPU context: start over with a fresh model.
-      if (++failuresInARow >= 2) {
-        failuresInARow = 0;
-        humanPromise = null;
-      }
-      throw err;
     } finally {
       bitmap.close();
     }
@@ -436,11 +439,92 @@ async function handleRequest(request) {
   return promise;
 }
 
+// ------------------------------------------------------------------- video --
+// Finding faces is fast, but age and gender take longer. So each face in a
+// video is followed from frame to frame ("track"), and estimated only when it
+// is new and now and then after that.
+const TRACK_KEEP_MS = 500; // keep blurring this long when a face is lost
+const RECHECK_NEW_MS = 250; // a new face is estimated a few times quickly...
+const RECHECK_KNOWN_MS = 1500; // ...and a known face only now and then
+const SCENE_CUT_DIFFERENCE = 28; // average brightness change (0..255) of a new scene
+const MAX_STREAMS = 20;
+const VIDEO_ELLIPSE = 1.2; // a little larger, because the face moves on meanwhile
+
+const streams = new Map(); // stream id -> { tracks, thumbnail }
+
+function isNewScene(stream, bitmap) {
+  const [, ctx] = newCanvas(16, 9);
+  ctx.drawImage(bitmap, 0, 0, 16, 9);
+  const now = ctx.getImageData(0, 0, 16, 9).data;
+  const before = stream.thumbnail;
+  stream.thumbnail = now;
+  if (!before) return true;
+  let sum = 0;
+  for (let i = 0; i < now.length; i += 4) sum += Math.abs(now[i] - before[i]) + Math.abs(now[i + 1] - before[i + 1]) + Math.abs(now[i + 2] - before[i + 2]);
+  return sum / (16 * 9 * 3) > SCENE_CUT_DIFFERENCE;
+}
+
+async function analyzeFrame({ frame, stream: id, strict }) {
+  const blob = await download(frame, 'omit');
+  return enqueue('video', async () => {
+    const stream = streams.get(id) ?? { tracks: [], thumbnail: null };
+    streams.delete(id);
+    streams.set(id, stream); // most recently used last
+    if (streams.size > MAX_STREAMS) streams.delete(streams.keys().next().value);
+
+    const human = await getHuman();
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const { width, height } = bitmap;
+      const size = Math.max(width, height);
+      if (isNewScene(stream, bitmap)) stream.tracks = [];
+      const found = (await detectRegion(human, bitmap, { x: (width - size) / 2, y: (height - size) / 2, size }))
+        .filter((face) => face.size >= MIN_FACE_PX);
+
+      const now = performance.now();
+      for (const face of found) {
+        const track = stream.tracks.find((t) => t.seen !== now && overlap(t, face) > SAME_FACE_OVERLAP);
+        if (track) Object.assign(track, face, { seen: now });
+        else if (!stream.tracks.some((t) => overlap(t, face) > SAME_FACE_OVERLAP)) stream.tracks.push({ ...face, seen: now, checks: 0, checked: 0 });
+      }
+      stream.tracks = stream.tracks.filter((track) => now - track.seen < TRACK_KEEP_MS);
+
+      const due = stream.tracks
+        .filter((t) => t.seen === now && (!t.checks || now - t.checked > (t.checks < 3 ? RECHECK_NEW_MS : RECHECK_KNOWN_MS)))
+        .sort((a, b) => a.checked - b.checked);
+      // All new faces at once; known faces one per frame, to keep things fast.
+      const fresh = due.filter((track) => !track.checks);
+      const todo = fresh.length ? fresh : due.slice(0, 1);
+      (await withTimeout(describeFaces(human, bitmap, todo), DETECT_TIMEOUT_MS, 'age and gender')).forEach((result, i) => {
+        const track = todo[i];
+        const mix = (old, value) => (track.checks ? old * 0.6 + value * 0.4 : value);
+        track.maleScore = mix(track.maleScore, result.maleScore);
+        track.childScore = mix(track.childScore, result.childScore);
+        track.checks++;
+        track.checked = now;
+      });
+
+      // Ellipses as fractions of the video size: centre x, centre y, width, height.
+      return {
+        boxes: stream.tracks.filter((track) => shouldBlur(track, strict)).map((t) => [
+          t.cx / width,
+          t.cy / height,
+          (t.size * ELLIPSE_WIDTH * VIDEO_ELLIPSE) / width,
+          (t.size * ELLIPSE_HEIGHT * VIDEO_ELLIPSE) / height,
+        ]),
+      };
+    } finally {
+      bitmap.close();
+    }
+  });
+}
+
 // --------------------------------------------------------------- messaging --
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'offscreen') return false; // meant for someone else
-  handleRequest(message).then(sendResponse, (err) => {
-    console.warn('[FaceBlurGuard] image failed:', String(err?.message ?? err), message.url.slice(0, 200));
+  const answer = message.frame ? analyzeFrame(message) : handleRequest(message);
+  answer.then(sendResponse, (err) => {
+    console.warn('[FaceBlurGuard] failed:', String(err?.message ?? err), (message.url ?? 'video frame').slice(0, 200));
     sendResponse({ error: String(err?.message ?? err) });
   });
   return true; // the answer comes later
