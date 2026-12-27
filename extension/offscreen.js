@@ -7,8 +7,11 @@ import { Human } from './lib/human.esm.js';
 
 // ---------------------------------------------------------------- settings --
 const MIN_AGE = 10; // females estimated at this age or older are blurred
-const FEMALE_MIN_SCORE = 0.5; // normal mode: how sure the AI must be of "female"
-const MALE_SKIP_SCORE = 0.75; // strict mode: only faces this surely male are skipped
+// A face is skipped only if the AI says "male" with at least this score (0..1).
+// Real women, e.g. with glasses in a group photo, often get "female" with a
+// score near 0, so asking for a high "female" score would miss them.
+const MALE_SKIP_SCORE_NORMAL = 0.2;
+const MALE_SKIP_SCORE_STRICT = 0.75;
 
 const DETECT_MAX_SIZE = 640; // image is shrunk to this before detection
 const OUTPUT_MAX_SIZE = 1600; // blurred copy is never larger than this
@@ -259,8 +262,8 @@ async function detectFaces(bitmap) {
 function shouldBlur(face, strict) {
   const adult = !Number.isFinite(face.age) || face.age >= MIN_AGE; // unknown age = adult
   if (!adult) return false;
-  if (strict) return !(face.gender === 'male' && face.genderScore >= MALE_SKIP_SCORE);
-  return face.gender === 'female' && face.genderScore >= FEMALE_MIN_SCORE;
+  const limit = strict ? MALE_SKIP_SCORE_STRICT : MALE_SKIP_SCORE_NORMAL;
+  return !(face.gender === 'male' && face.genderScore >= limit);
 }
 
 // ---------------------------------------------------------------- blurring --

@@ -8,7 +8,7 @@ A Chrome extension that finds faces in the images on web pages and blurs only th
 
 - Images stay hidden until they have been checked, so a face does not flash on screen before it is blurred.
 - Only an ellipse around the face is blurred, not the whole image.
-- **Normal mode** blurs a face when the AI estimates "female" with a score of at least 0.5, and an age of 10 or more.
+- **Normal mode** blurs a face aged 10 or more when the AI estimates "female", or "male" with a score below 0.2 (too unsure to tell).
 - **Strict mode** blurs every face aged 10 or more unless it is confidently male (score of at least 0.75). An image that cannot be checked is blurred completely.
 
 ## Privacy
