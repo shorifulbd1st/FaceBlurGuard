@@ -51,7 +51,7 @@ Chrome 123 or newer is required.
 ## Known limitations
 
 - The AI makes mistakes. Age and gender are estimates from appearance and can be wrong, especially for small, turned, covered or dark faces. Do not rely on it as a guarantee.
-- When a video starts, all of it is blurred until the AI answers, for at most 8 seconds.
+- When a video starts, all of it is blurred until the AI answers, for at most 8 seconds (1.5 seconds once the AI is running).
 - In videos, a new face can be visible for a moment before it is blurred. Very small faces are missed, and copy-protected videos (such as Netflix) cannot be checked.
 - CSS background images (such as the "Up next" card on YouTube), `<canvas>`, SVG images and images inside Shadow DOM are not covered.
 - Images under 60 px, or shown lower or narrower than 50 px on the page, are skipped, and so are faces under 12 px.

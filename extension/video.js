@@ -19,12 +19,15 @@ const faceBlurVideo = (() => {
   const PEEK_WIDTH = 32;
   const PEEK_HEIGHT = 18;
   const RETRY_MS = 500;
-  const FULL_BLUR_MAX_MS = 8000; // longest time a video stays fully blurred at the start
+  // Longest time a video stays fully blurred at the start:
+  const FULL_BLUR_FIRST_MS = 8000; // the AI may still have to start
+  const FULL_BLUR_NEXT_MS = 1500; // the AI has answered on this page before
   const ANSWER_TIMEOUT_MS = 20000; // an answer can get lost, e.g. when the extension is reloaded
   const FULL = 'data-fb-full';
   const BLUR_FACTOR = 0.18; // of the ellipse width
 
   let active = false;
+  let ai = 'starting'; // 'working' after an answer, 'silent' if none came in time
   const players = new Map(); // <video> -> { stream, busy, layer, boxes, again, peeked }
 
   const canvas = document.createElement('canvas');
@@ -156,6 +159,7 @@ const faceBlurVideo = (() => {
     ]).finally(() => clearTimeout(timer));
     if (!active || players.get(video) !== player || player.stream !== stream) return true; // outdated
     if (!answer || answer.error) return false;
+    ai = 'working';
     video.removeAttribute(FULL);
     draw(video, player, answer.boxes);
     return true;
@@ -202,13 +206,16 @@ const faceBlurVideo = (() => {
       players.set(video, player);
       sizeObserver.observe(video);
       // Blur the whole video until the first answer is there, but never for long,
-      // whatever goes wrong.
-      if (isVisible(video)) {
+      // whatever goes wrong. While the AI is silent this would only be a nuisance,
+      // for example with every next YouTube Short.
+      if (ai !== 'silent' && isVisible(video)) {
         const mine = player;
         video.setAttribute(FULL, '');
         setTimeout(() => {
-          if ((players.get(video) ?? mine) === mine) video.removeAttribute(FULL);
-        }, FULL_BLUR_MAX_MS);
+          if ((players.get(video) ?? mine) !== mine || !video.hasAttribute(FULL)) return;
+          video.removeAttribute(FULL);
+          ai = 'silent';
+        }, ai === 'working' ? FULL_BLUR_NEXT_MS : FULL_BLUR_FIRST_MS);
       }
     }
     player.again = true; // also check once if the video is paused

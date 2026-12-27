@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Face Blur Guard",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "description": "Blurs qualifying female faces in web images and videos. All processing happens on your own computer.",
   "minimum_chrome_version": "123",
   "permissions": ["storage", "offscreen"],
