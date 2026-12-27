@@ -345,29 +345,24 @@ function hasTransparency(ctx, width, height) {
   return false;
 }
 
-async function renderBlurred(bitmap, faces, mimeType) {
+function renderBlurred(bitmap, faces, mimeType) {
   const scale = Math.min(1, OUTPUT_MAX_SIZE / Math.max(bitmap.width, bitmap.height));
   const [source, sourceCtx] = newCanvas(bitmap.width * scale, bitmap.height * scale);
   sourceCtx.imageSmoothingQuality = 'high';
   sourceCtx.drawImage(bitmap, 0, 0, source.width, source.height);
-  const [output, ctx] = newCanvas(source.width, source.height);
+  // Not an OffscreenCanvas: its convertToBlob() waits about a second in a hidden
+  // page like this one. toDataURL() is done at once.
+  const output = document.createElement('canvas');
+  output.width = source.width;
+  output.height = source.height;
+  const ctx = output.getContext('2d');
   ctx.drawImage(source, 0, 0);
   for (const face of faces) {
     blurFace(ctx, source, { ...face, cx: face.cx * scale, cy: face.cy * scale, size: face.size * scale });
   }
   // JPEG has no transparency (it would turn black), so use WebP when needed.
   const transparent = mimeType !== 'image/jpeg' && hasTransparency(sourceCtx, source.width, source.height);
-  const blob = await output.convertToBlob({ type: transparent ? 'image/webp' : 'image/jpeg', quality: JPEG_QUALITY });
-  return blobToDataUrl(blob);
-}
-
-function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
+  return output.toDataURL(transparent ? 'image/webp' : 'image/jpeg', JPEG_QUALITY);
 }
 
 // ------------------------------------------------------------- downloading --
@@ -478,7 +473,7 @@ async function analyze({ url, pageOrigin }) {
       const faces = (await detectFaces(bitmap)).filter(shouldBlur);
       if (!faces.length) return { blur: false };
       if (isPrivate) return { blur: true, full: true };
-      return { blur: true, dataUrl: await renderBlurred(bitmap, faces, blob.type) };
+      return { blur: true, dataUrl: renderBlurred(bitmap, faces, blob.type) };
     } finally {
       bitmap.close();
     }
@@ -504,9 +499,10 @@ async function handleRequest(request) {
 // Finding faces is fast, but age and gender take longer. So each face in a
 // video is followed from frame to frame ("track"), and estimated only when it
 // is new and now and then after that.
-const TRACK_KEEP_MS = 600; // keep blurring this long when a face is lost
+const TRACK_KEEP_CHECKS = 3; // keep blurring until a face was lost this many times in a row
 const RECHECK_NEW_MS = 250; // a new face is estimated a few times quickly...
-const RECHECK_KNOWN_MS = 1500; // ...and a known face only now and then
+const RECHECK_KNOWN_MS = 1500; // ...then less often...
+const RECHECK_SETTLED_MS = 5000; // ...and a well-known face only now and then
 const SCENE_CUT_DIFFERENCE = 28; // average brightness change (0..255) of a new scene
 const VIDEO_LARGE_FACE = 0.1; // fraction of the picture width
 const MAX_STREAMS = 20;
@@ -534,6 +530,11 @@ function isNewScene(stream, bitmap) {
   return sum / (16 * 9 * 3) > SCENE_CUT_DIFFERENCE;
 }
 
+function recheckAfter({ checks }) {
+  if (checks < 3) return RECHECK_NEW_MS;
+  return checks < 6 ? RECHECK_KNOWN_MS : RECHECK_SETTLED_MS;
+}
+
 async function analyzeFrame({ frame, stream: id }) {
   const blob = await download(frame, 'omit');
   lastFrameTime = performance.now();
@@ -555,15 +556,16 @@ async function analyzeFrame({ frame, stream: id }) {
       const found = uniqueFaces(await detectRegions(human, bitmap, regions));
 
       const now = performance.now();
+      for (const track of stream.tracks) track.missed++;
       for (const face of found) {
         const track = stream.tracks.find((t) => t.seen !== now && overlap(t, face) > SAME_FACE_OVERLAP);
-        if (track) Object.assign(track, face, { seen: now });
-        else if (!stream.tracks.some((t) => overlap(t, face) > SAME_FACE_OVERLAP)) stream.tracks.push({ ...face, seen: now, checks: 0, checked: 0 });
+        if (track) Object.assign(track, face, { seen: now, missed: 0 });
+        else if (!stream.tracks.some((t) => overlap(t, face) > SAME_FACE_OVERLAP)) stream.tracks.push({ ...face, seen: now, missed: 0, checks: 0, checked: 0 });
       }
-      stream.tracks = stream.tracks.filter((track) => now - track.seen < TRACK_KEEP_MS);
+      stream.tracks = stream.tracks.filter((track) => track.missed < TRACK_KEEP_CHECKS);
 
       const due = stream.tracks
-        .filter((t) => t.seen === now && (!t.checks || now - t.checked > (t.checks < 3 ? RECHECK_NEW_MS : RECHECK_KNOWN_MS)))
+        .filter((t) => t.seen === now && (!t.checks || now - t.checked > recheckAfter(t)))
         .sort((a, b) => a.checked - b.checked);
       // New faces first, the largest ones before the others, and only a few per
       // frame to stay fast in a crowd. A face without a score yet is blurred.
@@ -595,10 +597,26 @@ async function analyzeFrame({ frame, stream: id }) {
 }
 
 // --------------------------------------------------------------- messaging --
+// The AI model takes a lot of memory. When nothing was asked for a while, this
+// page closes itself; background.js opens it again for the next image.
+const IDLE_CLOSE_MS = 5 * 60 * 1000;
+let openRequests = 0;
+let idleTimer;
+
+function restartIdleTimer() {
+  clearTimeout(idleTimer);
+  if (!openRequests) idleTimer = setTimeout(() => window.close(), IDLE_CLOSE_MS);
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'offscreen') return false; // meant for someone else
   const answer = message.frame ? analyzeFrame(message) : handleRequest(message);
-  answer.then(sendResponse, (err) => {
+  openRequests++;
+  restartIdleTimer();
+  answer.finally(() => {
+    openRequests--;
+    restartIdleTimer();
+  }).then(sendResponse, (err) => {
     console.warn('[FaceBlurGuard] failed:', String(err?.message ?? err), (message.url ?? 'video frame').slice(0, 200));
     sendResponse({ error: String(err?.message ?? err) });
   });
@@ -606,3 +624,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 getHuman().catch(() => {}); // start loading right away
+restartIdleTimer();

@@ -9,7 +9,8 @@ A Chrome extension that finds faces in the images and videos on web pages and bl
 - Images stay hidden until they have been checked, so a face does not flash on screen before it is blurred.
 - Only an ellipse around the face is blurred, not the whole image.
 - A face aged 10 or more is blurred only if the AI finds it more likely female than male.
-- **Videos** are checked several times per second while they play, and blurred ellipses follow the faces.
+- **Videos** are checked a few times per second while they play, less often when nothing moves or nothing is blurred, and blurred ellipses follow the faces.
+- To save power, images are checked only when they are near the visible part of the page, and the AI is unloaded after 5 minutes without work.
 
 ### Accuracy
 
@@ -55,7 +56,7 @@ Chrome 123 or newer is required.
 - Images under 60 px, or shown lower or narrower than 50 px on the page, are skipped, and so are faces under 12 px.
 - In an animated GIF or WebP only the first frame is checked. If it is blurred, the animation stops.
 - An image that cannot be checked, or that takes more than about 15 seconds, is shown without blur.
-- The AI needs about 5 seconds after Chrome starts, or up to 15 seconds on computers without WebGPU. Until then, images stay hidden.
+- The AI starts with the first image after Chrome starts or after 5 minutes without work, which takes about 5 seconds, or up to 15 seconds on computers without WebGPU. Until then, images stay hidden.
 - On a page with many large photos, the images appear one after another and not all at once.
 
 ## Development

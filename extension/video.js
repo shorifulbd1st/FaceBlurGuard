@@ -6,7 +6,18 @@
 const faceBlurVideo = (() => {
   const FRAME_MAX_PX = 640;
   const MIN_VIDEO_PX = 100; // smaller videos are decoration
-  const MIN_INTERVAL_MS = 60; // at most about 16 checks per second
+  // The AI is by far the most work, so it is asked only as often as needed. In
+  // between, a cheap look at a tiny copy of the picture notices new scenes.
+  const PEEK_MS = 80;
+  const FACES_INTERVAL_MS = 160; // ellipses are shown and must follow the faces
+  const QUIET_INTERVAL_MS = 400; // nothing is blurred at the moment
+  const STILL_INTERVAL_MS = 2000; // the picture does not move
+  const REST_FACTOR = 3; // slow computer: the AI works at most a third of the time...
+  const MAX_REST_MS = 800; // ...but never rests longer than this
+  const NEW_SCENE = 20; // average brightness change (0..255)
+  const STILL = 3; // largest brightness change of a picture that does not move
+  const PEEK_WIDTH = 32;
+  const PEEK_HEIGHT = 18;
   const RETRY_MS = 500;
   const FIRST_ANSWER_MS = 30000; // longest time a video stays fully blurred at the start
   const FULL = 'data-fb-full';
@@ -16,6 +27,9 @@ const faceBlurVideo = (() => {
   const players = new Map(); // <video> -> { stream, busy, layer, again, ready, started }
 
   const canvas = document.createElement('canvas');
+  const peekCanvas = document.createElement('canvas');
+  peekCanvas.width = PEEK_WIDTH;
+  peekCanvas.height = PEEK_HEIGHT;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function isVisible(video) {
@@ -25,12 +39,42 @@ const faceBlurVideo = (() => {
 
   // Throws a SecurityError if the video comes from another site that does not
   // allow reading it.
-  async function grabFrame(video) {
+  function grabFrame(video) {
     const scale = Math.min(1, FRAME_MAX_PX / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
     canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', 0.8);
+  }
+
+  function peek(video) {
+    const ctx = peekCanvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, PEEK_WIDTH, PEEK_HEIGHT);
+    return ctx.getImageData(0, 0, PEEK_WIDTH, PEEK_HEIGHT).data;
+  }
+
+  // Waits until the picture should be checked again.
+  async function rest(video, player, begin) {
+    const took = performance.now() - begin;
+    const normal = player.boxes?.length ? FACES_INTERVAL_MS : QUIET_INTERVAL_MS;
+    const interval = Math.max(normal, Math.min(took * REST_FACTOR, MAX_REST_MS));
+    while (active && !player.again && !video.paused && video.isConnected) {
+      const left = interval - (performance.now() - begin);
+      await pause(left > 0 ? Math.min(left, PEEK_MS) : PEEK_MS);
+      if (!isVisible(video) || video.readyState < 2) return;
+      const now = peek(video);
+      let sum = 0;
+      let largest = 0;
+      for (let i = 0; i < now.length; i++) {
+        const change = Math.abs(now[i] - player.peeked[i]);
+        sum += change;
+        if (change > largest) largest = change;
+      }
+      // The alpha values never change, so only 3 of 4 numbers count.
+      if (sum / (now.length * 0.75) > NEW_SCENE) return;
+      const elapsed = performance.now() - begin;
+      if (elapsed >= STILL_INTERVAL_MS || (elapsed >= interval && largest > STILL)) return;
+    }
   }
 
   // Where the picture really is inside the <video> element (black bars!).
@@ -100,7 +144,8 @@ const faceBlurVideo = (() => {
   // Checks the current picture once. Returns false if that was not possible.
   async function check(video, player) {
     const { stream } = player;
-    const frame = await grabFrame(video);
+    player.peeked = peek(video);
+    const frame = grabFrame(video);
     const answer = await chrome.runtime.sendMessage({ target: 'background', frame, stream });
     if (!active || players.get(video) !== player || player.stream !== stream) return true; // outdated
     if (!answer || answer.error) return false;
@@ -123,7 +168,9 @@ const faceBlurVideo = (() => {
       player.again = false;
       const begin = performance.now();
       try {
-        if (!(await check(video, player))) {
+        if (await check(video, player)) {
+          await rest(video, player, begin);
+        } else {
           player.again = true;
           await pause(RETRY_MS);
         }
@@ -137,7 +184,6 @@ const faceBlurVideo = (() => {
         video.removeAttribute(FULL);
         break;
       }
-      await pause(Math.max(0, MIN_INTERVAL_MS - (performance.now() - begin)));
     }
     player.busy = false;
   }

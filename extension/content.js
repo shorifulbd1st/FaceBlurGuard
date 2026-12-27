@@ -10,7 +10,7 @@
   const MAX_PARALLEL = 4; // requests at once per frame, so waiting images don't time out
   const SAFETY_TIMEOUT_MS = 15000;
   const AI_START_MS = 45000; // extra patience while the AI is still starting
-  const NEAR_VIEWPORT = '800px'; // images this close to the screen go first
+  const NEAR_VIEWPORT = '800px'; // only images this close to the screen are checked
   const MAX_SWAPS = 8; // page keeps undoing our change: stop fighting, blur it all
   const SWAP_WINDOW_MS = 2000;
   const EXTRACT_MAX_PX = 1600;
@@ -247,22 +247,17 @@
     }
   }
 
-  // Sends the next images, those near the visible part of the page first.
+  // Sends the next images near the visible part of the page. The others stay
+  // hidden and cost nothing until the user scrolls towards them.
   function pump() {
-    while (active && running < MAX_PARALLEL && queue.size) {
-      let next = null;
-      for (const img of queue) {
-        next ??= img;
-        if (states.get(img)?.near) {
-          next = img;
-          break;
-        }
-      }
-      queue.delete(next);
-      const state = states.get(next);
-      if (state?.status !== 'queued') continue;
+    if (!active) return;
+    for (const img of queue) {
+      if (running >= MAX_PARALLEL) return;
+      const state = states.get(img);
+      if (!state.near) continue;
+      queue.delete(img);
       running++;
-      run(next, state);
+      run(img, state);
     }
   }
 
@@ -273,8 +268,9 @@
         const state = states.get(target);
         if (state) state.near = isIntersecting;
       }
+      pump();
     },
-    { rootMargin: NEAR_VIEWPORT },
+    { rootMargin: NEAR_VIEWPORT, scrollMargin: NEAR_VIEWPORT },
   );
 
   // (Re)starts the check of an image.
@@ -316,8 +312,7 @@
     state.url = url;
     state.status = 'queued';
     queue.add(img);
-    // Wait one frame's worth of time so the viewport observer can report first.
-    setTimeout(pump, 20);
+    pump();
   }
 
   function onLoad(event) {

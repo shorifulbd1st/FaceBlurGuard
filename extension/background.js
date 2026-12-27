@@ -59,6 +59,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true; // the answer comes later
 });
 
-// Start the AI early, so the first page does not have to wait for it.
-chrome.runtime.onInstalled.addListener(() => ensureOffscreen().catch(() => {}));
-chrome.runtime.onStartup.addListener(() => ensureOffscreen().catch(() => {}));
+// The AI is not started together with Chrome: the first image starts it.
