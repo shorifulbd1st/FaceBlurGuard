@@ -8,7 +8,6 @@
     "make-icons": "node scripts/make-icons.mjs",
     "test": "node test/serve.mjs"
   },
-  "license": "MIT",
   "devDependencies": {
     "@vladmandic/human": "^3.3.6",
     "puppeteer-core": "^26.3.0"
