@@ -1,0 +1,13 @@
+/* Face Blur Guard - loaded before the page draws anything.
+   data-fb-off  on <html>: extension is off for this page
+   data-fb-done on <img>:  image was checked and may be shown
+   data-fb-full on <img>:  image could not be checked, blur all of it */
+
+html:not([data-fb-off]) img:not([data-fb-done]) {
+  visibility: hidden !important;
+}
+
+html:not([data-fb-off]) img[data-fb-full] {
+  filter: blur(var(--fb-blur, 30px)) !important;
+  clip-path: inset(0) !important;
+}
